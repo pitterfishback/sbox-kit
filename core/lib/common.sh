@@ -62,6 +62,23 @@ sb_valid_port() {
   [[ "$p" =~ ^[0-9]+$ && "$p" -ge 1 && "$p" -le 65535 ]]
 }
 
+# 严格按空格切分解析多选编号（1..max_num），拒绝无空格连写（如 12），去重输出
+_sb_parse_space_nums() {
+  local max_n="$1" raw="$2"
+  local tok seen=" " out=()
+  for tok in $raw; do
+    if [[ ! "$tok" =~ ^[0-9]+$ || "$tok" -lt 1 || "$tok" -gt "$max_n" ]]; then
+      return 1
+    fi
+    if [[ "$seen" != *" $tok "* ]]; then
+      seen="${seen}${tok} "
+      out+=("$tok")
+    fi
+  done
+  [[ ${#out[@]} -gt 0 ]] || return 1
+  printf '%s' "${out[*]}"
+}
+
 sb_require_root() {
   if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
     sb_err "请使用 root 权限运行本工具。"
@@ -246,7 +263,7 @@ sb_rand_port() {
       try=$((try + 1))
       continue
     fi
-    if ! ss -tuln 2>/dev/null | grep -qE "[:.]${p}[[:space:]]"; then
+    if ! ss -tuln 2>/dev/null | grep -E "[:.]${p}[[:space:]]" >/dev/null; then
       echo "$p"
       return 0
     fi
@@ -266,7 +283,7 @@ _sb_nft_drop_input_chains() {
 _sb_nft_port_allowed() {
   local fam="$1" tbl="$2" chn="$3" proto="$4" port="$5"
   nft list chain "$fam" "$tbl" "$chn" 2>/dev/null \
-    | grep -qE "${proto}[[:space:]]+dport[[:space:]]+(\{[^}]*\b${port}\b|${port}\b).*accept"
+    | grep -E "${proto}[[:space:]]+dport[[:space:]]+(\{[^}]*\b${port}\b|${port}\b).*accept" >/dev/null
 }
 
 # 智能检测服务器防火墙并按 TCP / UDP 精准提示需放行端口（支持 UFW / firewalld / iptables / nftables 可选 y/N 一键放行节点端口，不动 SSH）
@@ -305,6 +322,22 @@ sb_firewall_hint() {
   if [[ "$(sb_get '.protocols.tuic5.enabled')" == "true" ]]; then
     p="$(sb_get '.protocols.tuic5.port')"
     udp_list+=("${p}(TUIC5)"); fw_rules+=("${p}/udp")
+  fi
+
+  # 若已启用「订阅直链」插件（常驻模式或临时直链运行中），同步纳入端口放行列表
+  if [[ -f "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh" ]] && sb_plugin_is_enabled sub-httpd official && [[ -s "$SBOX_DATA_DIR/sub-httpd.json" ]]; then
+    local sh_mode sh_port sh_tpid="" sh_active=0
+    sh_mode="$("$JQ_BIN" -r '.mode // "daemon"' "$SBOX_DATA_DIR/sub-httpd.json" 2>/dev/null || echo daemon)"
+    sh_port="$("$JQ_BIN" -r '.port // empty' "$SBOX_DATA_DIR/sub-httpd.json" 2>/dev/null || true)"
+    if [[ "$sh_mode" == "daemon" ]]; then
+      sh_active=1
+    elif [[ -f /run/sbox-sub-httpd-temp.pid ]]; then
+      sh_tpid="$(cat /run/sbox-sub-httpd-temp.pid 2>/dev/null || true)"
+      [[ -n "$sh_tpid" ]] && kill -0 "$sh_tpid" 2>/dev/null && sh_active=1
+    fi
+    if [[ "$sh_active" -eq 1 ]] && sb_valid_port "$sh_port"; then
+      tcp_list+=("${sh_port}(订阅直链)"); fw_rules+=("${sh_port}/tcp")
+    fi
   fi
 
   [[ ${#tcp_list[@]} -gt 0 || ${#udp_list[@]} -gt 0 || "$vmess_local" == "1" ]] || return 0
@@ -375,13 +408,13 @@ sb_firewall_hint() {
       done
     done
     if [[ "$missing_any" -eq 0 ]]; then
-      sb_ok "以上节点端口均已在当前 nftables 中放行，无需重复操作。"
+      sb_ok "以上全部端口均已在当前 nftables 中放行，无需重复操作。"
       return 0
     fi
   fi
 
   local yn=""
-  read -r -p "是否一键放行以上全部节点端口（仅开本套件端口，不动 SSH 与现有规则）? [y/N]: " yn || true
+  read -r -p "是否一键放行以上全部端口（仅开本套件端口，不动 SSH 与现有规则）? [y/N]: " yn || true
   yn="$(_sb_trim "$yn")"
   [[ "$yn" =~ ^[Yy]$ ]] || return 0
 

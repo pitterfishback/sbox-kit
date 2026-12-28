@@ -231,14 +231,17 @@ sb_plugin_uninstall_official() {
 
 _sb_official_detail() {
   case "$1" in
+    sub-httpd)
+      echo "无域名/无网页服务器时提供整份订阅链接与二维码（内置极轻量 busybox httpd，支持常驻端口自动提示放行，或 5 分钟临时直链用完自动关停）。"
+      ;;
     argo)
       echo "通过 Cloudflare Argo 隧道提供 443 加密节点，支持一键更换本机优选 IP 或优选域名，开启后自动把 VMess 收口为仅本机内部使用，避免明文暴露。"
       ;;
-    node-merge)
-      echo "将其他服务器（例如落地机或伪家宽小鸡）的节点合并到本机订阅里统一管理，支持一键更换外部优选地址、临时隐藏/开启及并发实测连通性。"
-      ;;
     vwarp)
-      echo "在本机启动 Vwarp 本地代理端口（默认 127.0.0.1:40000），可一键切换日本/美国等多国免费赛风出口或 WARP 出口，配合分流插件定向解锁网站。"
+      echo "在本机启动 Vwarp 本地代理端口（默认 127.0.0.1:40000），可一键切换日本/美国等多国免费赛风出口或 WARP 出口，配合快捷分流解锁网站。"
+      ;;
+    route-preset)
+      echo "一键勾选将 AI（OpenAI/Claude/Gemini）、流媒体（Netflix/Disney+/TikTok）、Google 防送中、屏蔽 BT 或自定义域名分流至本地代理或 IPv4，免手写规则。"
       ;;
     *)
       echo "推荐扩展插件"
@@ -518,7 +521,12 @@ EOF
 }
 
 sb_plugin_manager_menu() {
-  local official_catalog=("argo:Argo 隧道与优选管理" "node-merge:外部节点聚合与实测" "vwarp:赛风出口 / 可选 WARP")
+  local official_catalog=(
+    "sub-httpd:内置订阅直链服务"
+    "argo:Argo 隧道与优选管理"
+    "vwarp:赛风出口 / 可选 WARP"
+    "route-preset:AI 与流媒体快捷分流"
+  )
   while true; do
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"

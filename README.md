@@ -28,8 +28,7 @@ bash ./install.sh --offline-src /path/to/sbox-kit
 
 | 命令 | 说明 |
 | :--- | :--- |
-| `sb` | 打开控制面板（固定核心 `[1]~[6]` + 已启插件助记首字母） |
-| `sb2` | 快捷直达节点聚合插件（支持 `sb2 <优选IP>` 一行换 IP、`sb2 --test` 批量实测） |
+| `sb` | 打开控制面板（固定核心 `[1]~[6]` + 已启插件快捷字母） |
 | `sb --sync` | 立即按 `profile.json` 与已启插件重新渲染配置与订阅 |
 | `sb --argo-ip <IP\|域名>` | 一行更换本机 Argo 优选地址并自动刷新订阅 |
 | `sb --update` | 一键检查并带回滚升级 `sing-box` 与已启插件内核 |
@@ -40,12 +39,16 @@ bash ./install.sh --offline-src /path/to/sbox-kit
 ## 目录布局
 
 - `/opt/sbox-kit/`：纯核心代码（`bin/`、`lib/`）
-- `/usr/local/bin/`：`sing-box`、`jq`、`sb`、`sb2`（以及按需安装的 `cloudflared`、`vwarp`）
+- `/usr/local/bin/`：`sing-box`、`jq`、`sb`（以及按需安装的 `cloudflared`、`vwarp`）
 - `/etc/sbox-kit/`（`700`）：统一配置文件 `profile.json`、`config.json`、证书 `certs/`、数据 `data/`、插件 `plugins/{official,custom}/`
 - `/var/lib/sbox-kit/sub/<Token>/`：按需生成的订阅目录，可直接交由 Caddy / Nginx `file_server` 静态托管
 
 ## 插件生态
 
 详见 [PLUGINS.md](./PLUGINS.md)：
-- **推荐插件**（按需安装）：`argo`（`[a]` Argo 隧道与优选 IP）、`node-merge`（`[e]` 外部节点聚合与实测）、`vwarp`（`[v]` 赛风多国出口 / WARP 本地服务）。
+- **推荐插件**（按需安装）：
+  - `sub-httpd`（`[s]` 订阅直链：无域名时托管整份订阅，支持常驻端口自动提示放行或 5 分钟临时直链）
+  - `argo`（`[a]` Argo 隧道与一键换优选 IP）
+  - `vwarp`（`[v]` 赛风多国出口 / WARP 本地服务）
+  - `route-preset`（`[r]` 一键分流 AI / 流媒体 / Google 防送中 / 屏蔽 BT / 自定义域名）
 - **自定义插件**：将 `.sh` 放入 `/etc/sbox-kit/plugins/custom/` 即可生效，仓库 `official-plugins/examples/` 提供开箱即用示例。

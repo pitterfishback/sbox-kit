@@ -8,7 +8,7 @@
   - 官方插件放 `official-plugins/` → 按需装至 `/etc/sbox-kit/plugins/official/`。
   - 自定义插件放 `/etc/sbox-kit/plugins/custom/`（任何官方更新永远不碰）。
   - 订阅静态输出放 `/var/lib/sbox-kit/sub/<Token>/`（父目录 `711`、文件 `644`，兼顾 `/etc/sbox-kit/` `700` 密钥隔离与 Caddy/Nginx 直读）。
-- **礼貌脚本红线**：不擅改 BBR/`sysctl`、不越权改 `nftables`/`iptables`（仅按 TCP/UDP 清晰提示，UFW 仅可选 `[y/N]` 询问放行）、不抢占 80/443、零广告、零遥测。
+- **礼貌脚本红线**：不擅改 BBR/`sysctl`、不静默越权改防火墙（按 TCP/UDP 清晰列出节点与订阅端口，支持 UFW / firewalld / iptables / nftables 经用户明确 `[y/N]` 确认后仅放行本套件端口，其中 `nftables` 仅安全注入运行态绝不改写 `/etc/nftables.conf`）、不抢占 80/443、零广告、零遥测。
 
 ## 2. 插件与交互规范
 - **统一术语**：全项目统一称 **「插件」**（官方插件与自定义插件严格共用 [PLUGINS.md](./PLUGINS.md) API v1 标准）。

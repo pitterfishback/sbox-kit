@@ -255,8 +255,8 @@ menu_nodes_and_sub() {
         printf '  %s[1]%s Mihomo      clmi.yaml（FlClash / Clash Verge / Stash）\n' "$CYAN" "$R"
         printf '  %s[2]%s 通用链接    sub.txt（Shadowrocket / v2rayN / NekoBox）\n' "$CYAN" "$R"
         printf '  %s[3]%s sing-box    sbox.json（sing-box 原生客户端）\n' "$CYAN" "$R"
-        local fraw="" fclean="" new_fmts=()
-        read -r -p "请输入编号（可多选如 1、2、12 或 123，输入 0 关闭全部，回车取消）: " fraw || continue
+        local fraw="" parsed="" tok="" new_fmts=()
+        read -r -p "请输入编号（多选用空格隔开，如 1 2 或 1 2 3，输入 0 关闭全部，回车取消）: " fraw || continue
         fraw="$(_sb_trim "$fraw")"
         [[ -n "$fraw" ]] || continue
         if [[ "$fraw" == "0" ]]; then
@@ -265,14 +265,17 @@ menu_nodes_and_sub() {
           sb_ok "已关闭所有订阅文件输出（仍可查看单节点链接）。"
           continue
         fi
-        fclean="$(printf '%s' "$fraw" | tr -d ' ,/+-' | sed 's/[、，]//g')"
-        if [[ ! "$fclean" =~ ^[1-3]+$ ]]; then
-          sb_warn "输入无效，请输入 1~3 的数字组合（如 1、2、12 或 123）。"
+        if ! parsed="$(_sb_parse_space_nums 3 "$fraw")"; then
+          sb_warn "格式无效，多选请用空格隔开编号（1~3），例如：1 2 或 1 2 3。"
           continue
         fi
-        [[ "$fclean" == *1* ]] && new_fmts+=("flclash")
-        [[ "$fclean" == *2* ]] && new_fmts+=("v2ray")
-        [[ "$fclean" == *3* ]] && new_fmts+=("singbox")
+        for tok in $parsed; do
+          case "$tok" in
+            1) new_fmts+=("flclash") ;;
+            2) new_fmts+=("v2ray") ;;
+            3) new_fmts+=("singbox") ;;
+          esac
+        done
         local jarr
         jarr="$(printf '%s\n' "${new_fmts[@]}" | "$JQ_BIN" -R . | "$JQ_BIN" -s .)"
         sb_set --argjson fmts "$jarr" '.subscription.formats = $fmts'
@@ -280,8 +283,9 @@ menu_nodes_and_sub() {
         sb_ok "订阅格式已更新！"
         ;;
       4)
-        printf '  [1] 仅本机保存 (不挂网页，直接复制节点链接，适合极简小鸡)\n'
+        printf '  [1] 仅本机保存 (不挂网页，直接复制节点链接或扫码，适合极简小鸡)\n'
         printf '  [2] 交给已有网站程序托管 (如 Caddy / Nginx，0 额外进程)\n'
+        printf '  %s提示：如无域名且想生成整份订阅链接，可在主菜单 [4] 插件管理开启「订阅直链」插件。%s\n' "$DIM" "$R"
         local hm=""
         read -r -p "选择托管方式 [1-2]: " hm || continue
         hm="$(_sb_trim "$hm")"

@@ -84,18 +84,13 @@ for mod in common.sh plugin.sh config.sh sub.sh upgrade.sh; do
 done
 
 # 缓存推荐插件脚本供按需安装，绝不默认启用
-for pl in argo.sh node-merge.sh vwarp.sh; do
+for pl in sub-httpd.sh argo.sh vwarp.sh route-preset.sh; do
   fetch_file "official-plugins/${pl}" "${SBOX_CORE_DIR}/official-plugins-cache/${pl}" 644 || true
 done
 
 # 建立常用快捷命令软链
 ln -sf "${SBOX_CORE_DIR}/bin/sbox-kit" "${SBOX_BIN_DIR}/sbox-kit"
 ln -sf "${SBOX_CORE_DIR}/bin/sbox-kit" "${SBOX_BIN_DIR}/sb"
-cat > "${SBOX_BIN_DIR}/sb2" <<EOF
-#!/usr/bin/env bash
-exec "${SBOX_BIN_DIR}/sb" --plugin node-merge "\$@"
-EOF
-chmod 755 "${SBOX_BIN_DIR}/sb2"
 
 # 加载核心公共库
 # shellcheck source=core/lib/common.sh
@@ -133,7 +128,7 @@ USED_PORTS=" "
 
 _inst_port_in_use_sys() {
   local p="$1"
-  ss -tuln 2>/dev/null | grep -qE "[:.]${p}[[:space:]]"
+  ss -tuln 2>/dev/null | grep -E "[:.]${p}[[:space:]]" >/dev/null
 }
 
 _inst_ask_port() {
@@ -221,8 +216,8 @@ printf '  一路回车即可按默认配置完成安装，所有参数日后都�
 # ---- [1/4] 选择安装模式 ----
 echo ""
 printf '%s[1/4] 选择安装模式%s\n' "$BOLD" "$R"
-_inst_row "1" "常规模式" "VLESS-Reality · Hy2 · TUIC5 · AnyTLS（默认）"
-_inst_row "2" "极简模式" "VLESS-Reality · Hy2（适合低配 / NAT 小鸡）"
+_inst_row "1" "全量模式" "VLESS-Reality · Hy2 · TUIC5 · AnyTLS · VMess（默认）"
+_inst_row "2" "极简模式" "VLESS-Reality · Hy2 · VMess（适合低配 / NAT 小鸡）"
 _inst_row "3" "自定义"   "5 种协议逐项自由开关"
 read -r -p "请选择 [1-3，回车默认 1]: " preset || preset="1"
 preset="$(_sb_trim "${preset:-1}")"
@@ -235,13 +230,13 @@ if [[ "$total_mb" -lt 512 ]]; then
 fi
 is_nat="false"
 mode="full"
-en_vl="true"; en_hy="true"; en_tu="true"; en_an="true"; en_vm="false"
+en_vl="true"; en_hy="true"; en_tu="true"; en_an="true"; en_vm="true"
 
 if [[ "$preset" == "2" ]]; then
   mode="mini"; low_mem="true"; is_nat="true"
-  en_tu="false"; en_an="false"; en_vm="false"
+  en_tu="false"; en_an="false"
 elif [[ "$preset" == "3" ]]; then
-  en_vl="true"; en_hy="true"; en_tu="false"; en_an="false"; en_vm="false"
+  en_vl="true"; en_hy="true"; en_tu="false"; en_an="false"; en_vm="true"
   read -r -p "  启用 VLESS-Reality ? [Y/n]: " a || a=""
   [[ "$(_sb_trim "$a")" =~ ^[Nn]$ ]] && en_vl="false"
   read -r -p "  启用 Hysteria2     ? [Y/n]: " a || a=""
@@ -250,8 +245,8 @@ elif [[ "$preset" == "3" ]]; then
   [[ "$(_sb_trim "$a")" =~ ^[Yy]$ ]] && en_tu="true"
   read -r -p "  启用 AnyTLS        ? [y/N]: " a || a=""
   [[ "$(_sb_trim "$a")" =~ ^[Yy]$ ]] && en_an="true"
-  read -r -p "  启用 VMess-WS      ? [y/N]: " a || a=""
-  [[ "$(_sb_trim "$a")" =~ ^[Yy]$ ]] && en_vm="true"
+  read -r -p "  启用 VMess-WS      ? [Y/n]: " a || a=""
+  [[ "$(_sb_trim "$a")" =~ ^[Nn]$ ]] && en_vm="false"
   read -r -p "  是否为 NAT 小鸡    ? [y/N]: " a || a=""
   if [[ "$(_sb_trim "$a")" =~ ^[Yy]$ ]]; then
     is_nat="true"
@@ -304,25 +299,29 @@ if [[ ${#assigned_list[@]} -gt 0 ]]; then
   sb_ok "已分配端口：${joined_p}"
 fi
 
-# ---- [3/4] 选择订阅格式（支持数字自由多选） ----
+# ---- [3/4] 选择订阅格式（严格空格隔开多选） ----
 echo ""
-printf '%s[3/4] 选择订阅格式（可多选，直接回车默认 1）%s\n' "$BOLD" "$R"
+printf '%s[3/4] 选择订阅格式（多选用空格隔开，回车默认 1）%s\n' "$BOLD" "$R"
 _inst_row "1" "Mihomo"   "clmi.yaml（FlClash / Clash Verge / Stash）"
 _inst_row "2" "通用链接" "sub.txt（Shadowrocket / v2rayN / NekoBox）"
 _inst_row "3" "sing-box" "sbox.json（sing-box 原生客户端）"
 sub_formats='["flclash"]'
 while true; do
-  read -r -p "请输入编号（如 1、2、12 或 123，回车默认 1）: " fmode || fmode="1"
-  fclean="$(printf '%s' "$(_sb_trim "${fmode:-1}")" | tr -d ' ,/+-' | sed 's/[、，]//g')"
-  [[ -z "$fclean" ]] && fclean="1"
-  if [[ ! "$fclean" =~ ^[1-3]+$ ]]; then
-    sb_warn "输入无效，请输入 1~3 的数字组合（如 1、2、12 或 123）。"
+  read -r -p "请输入编号（多选用空格隔开，如 1 2 或 1 2 3，回车默认 1）: " fmode || fmode="1"
+  fmode="$(_sb_trim "${fmode:-1}")"
+  [[ -z "$fmode" ]] && fmode="1"
+  if ! fparsed="$(_sb_parse_space_nums 3 "$fmode")"; then
+    sb_warn "格式无效，多选请用空格隔开编号（1~3），例如：1 2 或 1 2 3。"
     continue
   fi
   sel_fmts=()
-  [[ "$fclean" == *1* ]] && sel_fmts+=("flclash")
-  [[ "$fclean" == *2* ]] && sel_fmts+=("v2ray")
-  [[ "$fclean" == *3* ]] && sel_fmts+=("singbox")
+  for ftok in $fparsed; do
+    case "$ftok" in
+      1) sel_fmts+=("flclash") ;;
+      2) sel_fmts+=("v2ray") ;;
+      3) sel_fmts+=("singbox") ;;
+    esac
+  done
   sub_formats="$(printf '%s\n' "${sel_fmts[@]}" | "$JQ_BIN" -R . | "$JQ_BIN" -s .)"
   break
 done
@@ -381,30 +380,38 @@ sb_write_singbox_service
 sb_apply_config || sb_warn "sing-box 首次启动未成功，请进入面板 [6] 查看日志排查。"
 sb_render_subscriptions || true
 
-# ---- [4/4] 推荐插件（按需安装，支持数字多选） ----
+# ---- [4/4] 推荐插件（按需安装，严格空格隔开多选） ----
 echo ""
 printf '%s[4/4] 推荐插件（按需安装，直接回车跳过）%s\n' "$BOLD" "$R"
-_inst_row "1" "Argo 隧道" "提供 443 加密节点与优选 IP（需 Cloudflare 固定隧道）"
-_inst_row "2" "节点聚合"  "合并其他服务器节点进本机订阅，支持换优选与测速"
-_inst_row "3" "赛风出口"  "启动多国免费赛风 / WARP 本地代理，用于分流解锁"
-read -r -p "请输入编号（可多选如 1、13 或 123，回车跳过）: " pl_pick || pl_pick=""
-pl_clean="$(printf '%s' "$(_sb_trim "$pl_pick")" | tr '[:upper:]' '[:lower:]' | tr -d ' ,/+-' | sed 's/[、，]//g')"
+_inst_row "1" "订阅直链"  "无域名时提供整份订阅链接与扫码（常驻或 5 分钟临时）"
+_inst_row "2" "Argo 隧道" "提供 443 加密节点与优选 IP（需 Cloudflare 固定隧道）"
+_inst_row "3" "赛风/WARP" "启动多国免费赛风 / WARP 本地代理，提供干净外网出口"
+_inst_row "4" "快捷分流"  "一键将 AI / 流媒体 / 防送中 / 禁 BT 导流至本地出口"
+
+pl_parsed=""
+while true; do
+  read -r -p "请输入编号（多选用空格隔开，如 1 3 或 1 2 3 4，回车跳过）: " pl_pick || pl_pick=""
+  pl_pick="$(_sb_trim "$pl_pick")"
+  [[ -z "$pl_pick" ]] && break
+  if pl_parsed="$(_sb_parse_space_nums 4 "$pl_pick")"; then
+    break
+  fi
+  sb_warn "格式无效，多选请用空格隔开编号（1~4），例如：1 3 或 1 2 3 4。"
+done
 
 installed_any_pl=0
-if [[ -n "$pl_clean" ]]; then
-  # 同时兼容 1/2/3 与 a/e/v
-  if [[ "$pl_clean" == *1* || "$pl_clean" == *a* ]]; then
-    sb_plugin_install_official "argo" || true
+if [[ -n "$pl_parsed" ]]; then
+  for ptok in $pl_parsed; do
+    pid=""
+    case "$ptok" in
+      1) pid="sub-httpd" ;;
+      2) pid="argo" ;;
+      3) pid="vwarp" ;;
+      4) pid="route-preset" ;;
+    esac
+    sb_plugin_install_official "$pid" || true
     installed_any_pl=1
-  fi
-  if [[ "$pl_clean" == *2* || "$pl_clean" == *e* ]]; then
-    sb_plugin_install_official "node-merge" || true
-    installed_any_pl=1
-  fi
-  if [[ "$pl_clean" == *3* || "$pl_clean" == *v* ]]; then
-    sb_plugin_install_official "vwarp" || true
-    installed_any_pl=1
-  fi
+  done
   if [[ "$installed_any_pl" -eq 1 ]]; then
     sb_apply_config || true
     sb_render_subscriptions || true
@@ -419,7 +426,7 @@ if [[ "$(sb_get '.protocols.vmess.enabled' 'false')" == "true" ]]; then
   fi
 fi
 
-# 安装完成总览 + 防火墙一键放行询问
+# 安装完成总览 + 防火墙一键放行询问（含已启用的订阅直链端口）
 echo ""
 printf '%s========================================================%s\n' "$GREEN" "$R"
 printf '                ✓ sbox-kit 安装完成！\n'
