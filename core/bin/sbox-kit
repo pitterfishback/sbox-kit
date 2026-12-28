@@ -132,6 +132,99 @@ _sb_node_stack_label() {
   esac
 }
 
+_sb_ensure_qrencode() {
+  if command -v qrencode >/dev/null 2>&1; then
+    return 0
+  fi
+  sb_warn "本机尚未安装轻量二维码生成工具 qrencode（仅约 60KB，无后台常驻进程）。"
+  local yn=""
+  read -r -p "是否现在通过 apt 自动安装 qrencode? [Y/n]: " yn || return 1
+  if [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]]; then
+    apt-get update -qq && apt-get install -y -qq qrencode
+    command -v qrencode >/dev/null 2>&1 && { sb_ok "qrencode 安装完成！"; return 0; }
+  fi
+  sb_err "未安装 qrencode，无法生成终端二维码。"
+  return 1
+}
+
+_sb_show_qr() {
+  local title="$1" payload="$2"
+  echo ""
+  printf '%s=== 二维码：%s ===%s\n' "$CYAN" "$title" "$R"
+  qrencode -t ANSIUTF8 -m 1 "$payload"
+  printf '%s链接：%s%s\n' "$DIM" "$payload" "$R"
+  _sb_pause
+}
+
+menu_qr_share() {
+  _sb_ensure_qrencode || return 0
+  [[ -f "$SBOX_DATA_DIR/links.txt" && -f "$SBOX_DATA_DIR/rendered-nodes.json" ]] || sb_render_subscriptions
+
+  while true; do
+    local sub_dir pub_url tok hosting
+    sub_dir="$(sb_sub_dir_current 2>/dev/null || true)"
+    pub_url="$(sb_get '.subscription.public_url' '')"
+    tok="$(sb_get '.subscription.token' '')"
+    hosting="$(sb_get '.subscription.hosting' 'none')"
+
+    local sub_labels=() sub_urls=()
+    if [[ -n "$pub_url" && -n "$tok" && "$hosting" != "none" ]]; then
+      [[ -f "$sub_dir/clmi.yaml" ]] && { sub_labels+=("Mihomo / Clash 订阅 (适用 FlClash/Verge/Stash)"); sub_urls+=("${pub_url%/}/${tok}/clmi.yaml"); }
+      [[ -f "$sub_dir/sub.txt" ]]   && { sub_labels+=("通用链接订阅 (适用 小火箭/v2rayN/NekoBox)"); sub_urls+=("${pub_url%/}/${tok}/sub.txt"); }
+      [[ -f "$sub_dir/sbox.json" ]] && { sub_labels+=("sing-box 原生订阅"); sub_urls+=("${pub_url%/}/${tok}/sbox.json"); }
+    fi
+
+    local node_names=() node_links=() ln
+    while IFS= read -r ln; do [[ -n "$ln" ]] && node_names+=("$ln"); done < <("$JQ_BIN" -r '.[].name' "$SBOX_DATA_DIR/rendered-nodes.json" 2>/dev/null || true)
+    while IFS= read -r ln; do [[ -n "$ln" ]] && node_links+=("$ln"); done < "$SBOX_DATA_DIR/links.txt"
+
+    echo ""
+    printf '%s========================================================%s\n' "$CYAN" "$R"
+    printf '                  📱 二维码扫码分享\n'
+    printf '%s========================================================%s\n' "$CYAN" "$R"
+
+    if [[ ${#sub_urls[@]} -gt 0 ]]; then
+      printf '  %s【整份订阅二维码 · 手机代理软件一扫导入】%s\n' "$BOLD" "$R"
+      local si
+      for ((si = 0; si < ${#sub_urls[@]}; si++)); do
+        printf '    %s[s%d]%s %s\n' "$GREEN" "$((si + 1))" "$R" "${sub_labels[$si]}"
+      done
+      echo ""
+    fi
+
+    printf '  %s【单个节点二维码 · 免域名直扫可用】%s\n' "$BOLD" "$R"
+    local ni max_n=${#node_links[@]}
+    [[ ${#node_names[@]} -lt $max_n ]] && max_n=${#node_names[@]}
+    if [[ $max_n -eq 0 ]]; then
+      printf '    %s(暂无可用节点)%s\n' "$DIM" "$R"
+    else
+      for ((ni = 0; ni < max_n; ni++)); do
+        printf '    %s[%2d]%s %s\n' "$CYAN" "$((ni + 1))" "$R" "${node_names[$ni]}"
+      done
+    fi
+
+    printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
+    printf '  输入 s1.. 扫订阅 / 输入 1-%d 扫单节点 / [0] 返回\n' "$max_n"
+    local sel=""
+    read -r -p "请选择 [回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel" | tr '[:upper:]' '[:lower:]')"
+    [[ "$sel" == "0" || -z "$sel" ]] && return 0
+
+    if [[ "$sel" =~ ^s([0-9]+)$ ]]; then
+      local idx="${BASH_REMATCH[1]}"
+      if [[ "$idx" -ge 1 && "$idx" -le "${#sub_urls[@]}" ]]; then
+        _sb_show_qr "${sub_labels[$((idx - 1))]}" "${sub_urls[$((idx - 1))]}"
+      else
+        sb_warn "无效订阅编号: $sel"
+      fi
+    elif [[ "$sel" =~ ^[0-9]+$ && "$sel" -ge 1 && "$sel" -le "$max_n" ]]; then
+      _sb_show_qr "${node_names[$((sel - 1))]}" "${node_links[$((sel - 1))]}"
+    else
+      sb_warn "无效输入: $sel"
+    fi
+  done
+}
+
 menu_nodes_and_sub() {
   while true; do
     local sub_dir pub_url tok hosting
@@ -157,9 +250,10 @@ menu_nodes_and_sub() {
     printf '  [3] 勾选订阅格式 (Mihomo/Clash · 通用链接 · sing-box)\n'
     printf '  [4] 设置订阅托管方式与公网域名 (查看 Caddy 示例)\n'
     printf '  [5] 切换节点地址模式 (双栈 V6+V4 / 仅 IPv6 / 仅 IPv4)\n'
+    printf '  [6] 二维码扫码分享 (订阅链接 / 单个节点)\n'
     printf '  [0] 返回\n'
     local sel=""
-    read -r -p "请选择 [0-5, 回车返回]: " sel || return 0
+    read -r -p "请选择 [0-6, 回车返回]: " sel || return 0
     sel="$(_sb_trim "$sel")"
     case "$sel" in
       1)
@@ -231,13 +325,14 @@ EOF
           *) sb_warn "无效选择" ;;
         esac
         ;;
+      6) menu_qr_share ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;
     esac
   done
 }
 
-# ==================== [2] 协议与参数 ====================
+# ==================== [2] 协议参数 ====================
 menu_protocols() {
   while true; do
     local is_nat
