@@ -554,7 +554,7 @@ sb_probe_nodes_json() {
     return 1
   fi
 
-  local i
+  local i curl_pids=()
   for ((i = 0; i < count; i++)); do
     local p=$((base_port + i))
     local nname
@@ -573,8 +573,12 @@ sb_probe_nodes_json() {
       fi
       printf '%s|%s|%s|%s\n' "$nname" "$code" "$ms" "${out_ip:-?}" > "$tmpdir/res_${i}.txt"
     ) &
+    curl_pids+=($!)
   done
-  wait
+  wait "${curl_pids[@]}" 2>/dev/null || true
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  pid=""
 
   local ok_cnt=0
   for ((i = 0; i < count; i++)); do
