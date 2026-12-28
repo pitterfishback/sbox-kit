@@ -271,11 +271,15 @@ _sb_render_sbox_client() {
 
 sb_build_base_nodes_json() {
   local out_json="$1"
-  local v4_addr v6_addr domain dual_stack skip_verify
+  local v4_addr v6_addr domain dual_stack node_stack skip_verify
   domain="$(sb_get '.host.domain' '')"
   v4_addr="$(sb_get '.host.v4_addr' '')"
   v6_addr="$(sb_get '.host.v6_addr' '')"
   dual_stack="$(sb_get '.host.dual_stack' 'true')"
+  node_stack="$(sb_get '.host.node_stack' '')"
+  if [[ -z "$node_stack" ]]; then
+    [[ "$dual_stack" == "true" ]] && node_stack="dual" || node_stack="v4_only"
+  fi
   if [[ "$(sb_get '.certs.mode' 'self_signed')" == "custom" ]]; then
     skip_verify="false"
   else
@@ -285,27 +289,55 @@ sb_build_base_nodes_json() {
   [[ -n "$v4_addr" ]] || v4_addr="$(sb_detect_ip4)"
   [[ -n "$v6_addr" ]] || v6_addr="$(sb_detect_ip6)"
 
-  local primary_addr="" primary_suf="" secondary_v4=""
-  if [[ -n "$domain" ]]; then
-    primary_addr="$domain"
-    if [[ "$dual_stack" == "true" && -n "$v4_addr" && "$domain" != "$v4_addr" ]]; then
+  local primary_addr="" primary_suf="" secondary_v4="" primary_is_v4="false"
+  case "$node_stack" in
+    v6_only)
+      primary_addr="${v6_addr:-$domain}"
       primary_suf=" · V6"
-      secondary_v4="$v4_addr"
-    fi
-  elif [[ -n "$v6_addr" && -n "$v4_addr" && "$dual_stack" == "true" ]]; then
-    primary_addr="$v6_addr"
-    primary_suf=" · V6"
-    secondary_v4="$v4_addr"
-  elif [[ -n "$v6_addr" ]]; then
-    primary_addr="$v6_addr"
-  else
-    primary_addr="$v4_addr"
-  fi
+      primary_is_v4="false"
+      secondary_v4=""
+      if [[ -z "$primary_addr" ]]; then
+        sb_warn "未检测到可用 IPv6 地址，临时回落使用 IPv4 生成节点"
+        primary_addr="$v4_addr"; primary_suf=" · V4"; primary_is_v4="true"
+      fi
+      ;;
+    v4_only)
+      primary_addr="${v4_addr:-$domain}"
+      primary_suf=" · V4"
+      primary_is_v4="true"
+      secondary_v4=""
+      if [[ -z "$primary_addr" ]]; then
+        sb_warn "未检测到可用 IPv4 地址，临时回落使用 IPv6 生成节点"
+        primary_addr="$v6_addr"; primary_suf=" · V6"; primary_is_v4="false"
+      fi
+      ;;
+    *) # dual (V6 + V4 双栈)
+      if [[ -n "$domain" ]]; then
+        primary_addr="$domain"
+        if [[ -n "$v4_addr" && "$domain" != "$v4_addr" ]]; then
+          primary_suf=" · V6"
+          secondary_v4="$v4_addr"
+        fi
+      elif [[ -n "$v6_addr" && -n "$v4_addr" ]]; then
+        primary_addr="$v6_addr"
+        primary_suf=" · V6"
+        secondary_v4="$v4_addr"
+      elif [[ -n "$v6_addr" ]]; then
+        primary_addr="$v6_addr"
+        primary_suf=" · V6"
+      else
+        primary_addr="$v4_addr"
+        primary_suf=" · V4"
+        primary_is_v4="true"
+      fi
+      ;;
+  esac
 
   "$JQ_BIN" \
     --arg paddr "$primary_addr" \
     --arg psuf "$primary_suf" \
     --arg v4addr "$secondary_v4" \
+    --argjson piv4 "$primary_is_v4" \
     --argjson skip "$skip_verify" '
     . as $p |
     ($p.auth.uuid) as $uuid |
@@ -402,7 +434,7 @@ sb_build_base_nodes_json() {
       _proto: "vmess_plain",
       _stack: "v4"
     }] else [] end)
-    + (if $paddr != "" then make_set($paddr; $psuf; ($v4addr == "" and ($paddr | test(":") | not))) else [] end)
+    + (if $paddr != "" then make_set($paddr; $psuf; $piv4) else [] end)
     + (if $v4addr != "" then make_set($v4addr; " · V4"; true) else [] end)
   ' "$SBOX_PROFILE" > "$out_json"
 }

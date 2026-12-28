@@ -64,6 +64,19 @@ _sb_sub_summary_text() {
 }
 
 # ==================== [1] 节点与订阅 ====================
+_sb_node_stack_label() {
+  local ns
+  ns="$(sb_get '.host.node_stack' '')"
+  if [[ -z "$ns" ]]; then
+    [[ "$(sb_get '.host.dual_stack' 'true')" == "true" ]] && ns="dual" || ns="v4_only"
+  fi
+  case "$ns" in
+    v6_only) echo "仅 IPv6 (只生成 V6 节点)" ;;
+    v4_only) echo "仅 IPv4 (只生成 V4 节点)" ;;
+    *)       echo "双栈 (V6 + V4 两套节点)" ;;
+  esac
+}
+
 menu_nodes_and_sub() {
   while true; do
     local sub_dir pub_url tok hosting
@@ -76,6 +89,7 @@ menu_nodes_and_sub() {
     printf '                   📡 节点与订阅\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '  当前订阅格式 : %s\n' "$(_sb_sub_summary_text)"
+    printf '  节点地址模式 : %s\n' "$(_sb_node_stack_label)"
     printf '  静态输出目录 : %s\n' "${sub_dir:-未生成}"
     if [[ -n "$pub_url" && -n "$tok" && "$hosting" != "none" ]]; then
       [[ -f "$sub_dir/clmi.yaml" ]] && printf '  FlClash 订阅 : %s/%s/clmi.yaml\n' "${pub_url%/}" "$tok"
@@ -87,9 +101,10 @@ menu_nodes_and_sub() {
     printf '  [2] 立即刷新配置与订阅\n'
     printf '  [3] 勾选需要生成的订阅格式 (FlClash / v2rayN / sing-box)\n'
     printf '  [4] 设置订阅托管方式与公网域名 (查看 Caddy 示例)\n'
+    printf '  [5] 切换节点地址模式 (双栈 V6+V4 / 仅 IPv6 / 仅 IPv4)\n'
     printf '  [0] 返回\n'
     local sel=""
-    read -r -p "请选择 [0-4]: " sel || return 0
+    read -r -p "请选择 [0-5]: " sel || return 0
     case "$sel" in
       1)
         [[ -f "$SBOX_DATA_DIR/links.txt" ]] || sb_render_subscriptions
@@ -134,11 +149,30 @@ menu_nodes_and_sub() {
           cat <<EOF
 
   ${u#https://} {
-      root * ${SBOX_SUB_PUBLIC_DIR}
-      file_server
+      @subfile path_regexp ^/[0-9a-fA-F-]+/(clmi\.yaml|sub\.txt|links\.txt|sbox\.json)$
+      handle @subfile {
+          root * ${SBOX_SUB_PUBLIC_DIR}
+          file_server
+      }
+      handle {
+          respond 404
+      }
   }
 EOF
         fi
+        ;;
+      5)
+        printf '  [1] 仅 IPv6 (只生成 V6 节点，连接通常更快更干净)\n'
+        printf '  [2] 仅 IPv4 (只生成 V4 节点，纯 V4 环境用)\n'
+        printf '  [3] 双栈 V6 + V4 (同时生成两套节点，互为备用)\n'
+        local sm=""
+        read -r -p "选择节点地址模式 [1-3]: " sm || continue
+        case "$sm" in
+          1) sb_set '.host.node_stack = "v6_only" | .host.dual_stack = false' && sb_render_subscriptions && sb_ok "已切换为：仅 IPv6 节点（订阅已刷新）" ;;
+          2) sb_set '.host.node_stack = "v4_only" | .host.dual_stack = false' && sb_render_subscriptions && sb_ok "已切换为：仅 IPv4 节点（订阅已刷新）" ;;
+          3) sb_set '.host.node_stack = "dual" | .host.dual_stack = true' && sb_render_subscriptions && sb_ok "已切换为：双栈 V6 + V4 节点（订阅已刷新）" ;;
+          *) sb_warn "无效选择" ;;
+        esac
         ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;
@@ -268,19 +302,32 @@ menu_protocols() {
 }
 
 # ==================== [5] 检测与体检 ====================
+_sb_outbound_strategy_label() {
+  local st
+  st="$(sb_get '.host.outbound_strategy' '')"
+  if [[ -z "$st" ]]; then
+    [[ "$(sb_get '.host.ipv4_only' 'false')" == "true" ]] && st="ipv4_only" || st="default"
+  fi
+  case "$st" in
+    ipv4_only)   echo "${YELLOW}仅 IPv4 (ipv4_only)${R}" ;;
+    ipv6_only)   echo "${YELLOW}仅 IPv6 (ipv6_only)${R}" ;;
+    prefer_ipv4) echo "${CYAN}IPv4 优先 (prefer_ipv4)${R}" ;;
+    prefer_ipv6) echo "${CYAN}IPv6 优先 (prefer_ipv6)${R}" ;;
+    *)           echo "${GREEN}默认 (跟随系统 / 由分流插件控制)${R}" ;;
+  esac
+}
+
 menu_diagnostics() {
   while true; do
-    local v4only
-    v4only="$(sb_get '.host.ipv4_only' 'false')"
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '                   🩺 检测与体检\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '  全局出站策略 : %s\n' "$([[ "$v4only" == "true" ]] && echo "${YELLOW}仅 IPv4 (ipv4_only)${R}" || echo "${GREEN}默认双栈直连${R}")"
+    printf '  全局出站策略 : %s\n' "$(_sb_outbound_strategy_label)"
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
     printf '  [1] 本机公网 IPv4 / IPv6 送中检测\n'
     printf '  [2] 实测当前全部本机节点连通性 (Google 204 & 出口 IP)\n'
-    printf '  [3] 切换全局出站 ipv4_only 开关\n'
+    printf '  [3] 设置全局出站 IP 策略 (仅V4 / 仅V6 / V4优先 / V6优先 / 默认)\n'
     printf '  [0] 返回\n'
     local sel=""
     read -r -p "请选择 [0-3]: " sel || return 0
@@ -302,10 +349,21 @@ menu_diagnostics() {
         rm -f "$tmp_local"
         ;;
       3)
-        local nxt="true"
-        [[ "$v4only" == "true" ]] && nxt="false"
-        sb_set ".host.ipv4_only = ${nxt}"
-        sb_apply_config
+        printf '  [1] 仅 IPv4 (ipv4_only，最防 IPv6 送中)\n'
+        printf '  [2] 仅 IPv6 (ipv6_only)\n'
+        printf '  [3] IPv4 优先 (prefer_ipv4)\n'
+        printf '  [4] IPv6 优先 (prefer_ipv6)\n'
+        printf '  [5] 恢复默认 (不强制锁全局，交给系统或分流插件)\n'
+        local om=""
+        read -r -p "选择出站 IP 策略 [1-5]: " om || continue
+        case "$om" in
+          1) sb_set '.host.outbound_strategy = "ipv4_only" | .host.ipv4_only = true' && sb_apply_config ;;
+          2) sb_set '.host.outbound_strategy = "ipv6_only" | .host.ipv4_only = false' && sb_apply_config ;;
+          3) sb_set '.host.outbound_strategy = "prefer_ipv4" | .host.ipv4_only = false' && sb_apply_config ;;
+          4) sb_set '.host.outbound_strategy = "prefer_ipv6" | .host.ipv4_only = false' && sb_apply_config ;;
+          5) sb_set '.host.outbound_strategy = "default" | .host.ipv4_only = false' && sb_apply_config ;;
+          *) sb_warn "无效选择" ;;
+        esac
         ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;
@@ -394,8 +452,8 @@ run_main_menu() {
     printf '  %s[1]%s 节点与订阅      看链接与订阅 / 刷新订阅 / 选格式与托管\n' "$CYAN" "$R"
     printf '  %s[2]%s 协议与参数      增删 5 协议 / 改端口(NAT) / UUID·SNI / 证书\n' "$CYAN" "$R"
     printf '  %s[3]%s 内核安全升级    官方源校验并带回滚升级 sing-box 与插件内核\n' "$CYAN" "$R"
-    printf '  %s[4]%s 插件管理        开关官方插件 / 管理自定义分流·订阅·工具插件\n' "$CYAN" "$R"
-    printf '  %s[5]%s 检测与体检      节点连通性测速 / IP 送中检测 / 切 ipv4_only\n' "$CYAN" "$R"
+    printf '  %s[4]%s 插件管理        开关官方插件 / 新增·管理自定义插件\n' "$CYAN" "$R"
+    printf '  %s[5]%s 检测与体检      节点测速 / 送中检测 / 出站 IP 策略\n' "$CYAN" "$R"
     printf '  %s[6]%s 服务与维护      重启服务 / 看报错日志 / 备份配置 / 彻底卸载\n' "$CYAN" "$R"
 
     local pkeys_hint=""

@@ -191,6 +191,161 @@ sb_plugin_toggle() {
   fi
 }
 
+_sb_validate_plugin_file() {
+  local f="$1"
+  [[ -s "$f" ]] || { sb_err "插件文件为空"; return 1; }
+  if ! bash -n "$f" 2>/dev/null; then
+    sb_err "插件 Bash 语法校验未通过："
+    bash -n "$f" >&2 || true
+    return 1
+  fi
+  if ! grep -qE '^\s*PLUGIN_(ID|API|NAME)=' "$f"; then
+    sb_warn "未检测到 PLUGIN_ID / PLUGIN_API 声明（仍允许导入，但建议按 PLUGINS.md 规范编写）"
+  fi
+  return 0
+}
+
+sb_plugin_add_custom_menu() {
+  echo ""
+  printf '%s========================================================%s\n' "$CYAN" "$R"
+  printf '                 ➕ 新增自定义插件\n'
+  printf '%s========================================================%s\n' "$CYAN" "$R"
+  printf '  [1] 通过网址 URL 一键拉取安装 (.sh 原始链接)\n'
+  printf '  [2] 从本机文件路径导入 (如 /tmp/route-xx.sh)\n'
+  printf '  [3] 一键生成空白标准插件模板 (分流 / 订阅 / 工具菜单)\n'
+  printf '  [0] 返回\n'
+  local mode=""
+  read -r -p "请选择新增方式 [0-3]: " mode || return 0
+  case "$mode" in
+    1)
+      local url="" pname="" tmpf=""
+      read -r -p "请输入插件 .sh 的完整下载链接 (https://...): " url || return 0
+      [[ "$url" =~ ^https?:// ]] || { sb_err "链接必须以 http:// 或 https:// 开头"; return 1; }
+      pname="$(basename "${url%%\?*}" .sh)"
+      read -r -p "保存的插件英文名 (回车默认 ${pname}): " custom_nm || return 0
+      [[ -n "$custom_nm" ]] && pname="$custom_nm"
+      [[ "$pname" =~ ^[A-Za-z0-9._-]+$ ]] || { sb_err "插件名仅允许字母、数字、点、横杠和下划线"; return 1; }
+      tmpf="$(mktemp /tmp/.sbox-pl-dl.XXXXXX)"
+      if sb_download "$url" "$tmpf" && _sb_validate_plugin_file "$tmpf"; then
+        sb_atomic_write "$tmpf" "$SBOX_PLUGINS_CUSTOM/${pname}.sh" 700
+        sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${pname}\"])"
+        sb_ok "已安装自定义插件: ${SBOX_PLUGINS_CUSTOM}/${pname}.sh"
+        sb_sync_all
+      else
+        rm -f "$tmpf"
+      fi
+      ;;
+    2)
+      local src="" pname="" tmpf=""
+      read -r -p "请输入本机插件脚本路径 (如 /tmp/my-route.sh): " src || return 0
+      [[ -f "$src" ]] || { sb_err "文件不存在: $src"; return 1; }
+      pname="$(basename "$src" .sh)"
+      read -r -p "保存的插件英文名 (回车默认 ${pname}): " custom_nm || return 0
+      [[ -n "$custom_nm" ]] && pname="$custom_nm"
+      [[ "$pname" =~ ^[A-Za-z0-9._-]+$ ]] || { sb_err "插件名格式无效"; return 1; }
+      tmpf="$(mktemp /tmp/.sbox-pl-cp.XXXXXX)"
+      cp -f "$src" "$tmpf"
+      if _sb_validate_plugin_file "$tmpf"; then
+        sb_atomic_write "$tmpf" "$SBOX_PLUGINS_CUSTOM/${pname}.sh" 700
+        sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${pname}\"])"
+        sb_ok "已导入自定义插件: ${SBOX_PLUGINS_CUSTOM}/${pname}.sh"
+        sb_sync_all
+      else
+        rm -f "$tmpf"
+      fi
+      ;;
+    3)
+      local pname="" title="" tkind="" pkey="" dst=""
+      read -r -p "新插件英文标识 (如 route-openai / sub-myrules / tool-exit): " pname || return 0
+      [[ "$pname" =~ ^[A-Za-z0-9_-]+$ ]] || { sb_err "仅允许字母、数字、横杠和下划线"; return 1; }
+      dst="$SBOX_PLUGINS_CUSTOM/${pname}.sh"
+      [[ ! -f "$dst" ]] || { sb_err "插件已存在: $dst"; return 1; }
+      read -r -p "插件中文名称 (回车默认 ${pname}): " title || return 0
+      title="${title:-$pname}"
+      printf '  模板类型: [1] 服务端分流插件  [2] 客户端订阅插件  [3] 主菜单工具插件\n'
+      read -r -p "选择模板 [1-3，默认 1]: " tkind || return 0
+      tkind="${tkind:-1}"
+      if [[ "$tkind" == "3" ]]; then
+        read -r -p "主菜单固定单字母快捷键 (如 w / t，留空仅在插件管理中进入): " pkey || return 0
+        pkey="$(printf '%s' "$pkey" | tr '[:upper:]' '[:lower:]')"
+        [[ -z "$pkey" || "$pkey" =~ ^[a-z]$ ]] || { sb_warn "快捷键无效，已留空"; pkey=""; }
+      fi
+      case "$tkind" in
+        1)
+          cat > "$dst" <<EOF
+#!/usr/bin/env bash
+PLUGIN_API="1"
+PLUGIN_ID="${pname}"
+PLUGIN_NAME="${title}"
+PLUGIN_DESC="自定义服务端分流规则"
+PLUGIN_KEY=""
+
+plugin_patch_config() {
+  local cfg="\$1"
+  local tmp="\${cfg}.${pname}.\$\$"
+  # 示例：往 route.rules 前置指定域名分流（按需修改）
+  "\$JQ_BIN" '
+    .route.rules = ([.route.rules[0]] + [{ domain_suffix: ["example.com"], outbound: "direct" }] + .route.rules[1:])
+  ' "\$cfg" > "\$tmp" && mv "\$tmp" "\$cfg"
+}
+EOF
+          ;;
+        2)
+          cat > "$dst" <<EOF
+#!/usr/bin/env bash
+PLUGIN_API="1"
+PLUGIN_ID="${pname}"
+PLUGIN_NAME="${title}"
+PLUGIN_DESC="自定义订阅节点或规则"
+PLUGIN_KEY=""
+
+plugin_patch_sub() {
+  local work="\$1"
+  # 可用 jq 修改 \$work/nodes.json，或直接输出完整的 \$work/clmi.yaml
+  :
+}
+EOF
+          ;;
+        *)
+          cat > "$dst" <<EOF
+#!/usr/bin/env bash
+PLUGIN_API="1"
+PLUGIN_ID="${pname}"
+PLUGIN_NAME="${title}"
+PLUGIN_DESC="自定义快捷工具插件"
+PLUGIN_KEY="${pkey}"
+
+plugin_status() {
+  echo "就绪"
+}
+
+plugin_menu() {
+  sb_info "欢迎使用自定义工具插件: ${title}"
+  # 在此处调用你的自定义脚本或交互逻辑
+}
+EOF
+          ;;
+      esac
+      chmod 700 "$dst"
+      sb_ok "已创建模板插件: $dst"
+      local ed="${EDITOR:-$(command -v nano 2>/dev/null || command -v vi 2>/dev/null || true)}"
+      if [[ -n "$ed" ]]; then
+        read -r -p "是否立即用 ${ed} 打开编辑? [Y/n]: " yn || return 0
+        if [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]]; then
+          "$ed" "$dst" || true
+          if _sb_validate_plugin_file "$dst"; then
+            sb_sync_all
+          else
+            sb_warn "语法校验未通过，请修复后再运行 sb --sync"
+          fi
+        fi
+      fi
+      ;;
+    0|"") return 0 ;;
+    *) sb_warn "无效输入" ;;
+  esac
+}
+
 sb_plugin_manager_menu() {
   local official_catalog=("argo:Argo 隧道与优选 IP" "node-merge:外部节点聚合 (sb2)" "vwarp:赛风 / WARP 出口服务")
   while true; do
@@ -224,7 +379,7 @@ sb_plugin_manager_menu() {
     done
     shopt -u nullglob
     if [[ ${#custom_files[@]} -eq 0 ]]; then
-      printf '    %s(暂无；将符合 PLUGINS.md 的 .sh 放入此目录即自动识别)%s\n' "$DIM" "$R"
+      printf '    %s(暂无自定义插件，输入 + 可直接导入或生成模板)%s\n' "$DIM" "$R"
     else
       local cidx=1
       for f in "${custom_files[@]}"; do
@@ -234,19 +389,22 @@ sb_plugin_manager_menu() {
         else
           st="${YELLOW}已禁用${R}"
         fi
-        printf '    [c%d] %-16s %-22s %s\n' "$cidx" "$PLUGIN_ID" "$PLUGIN_NAME" "$st"
+        printf '    [c%d] %-18s %-20s %s\n' "$cidx" "$PLUGIN_ID" "$PLUGIN_NAME" "$st"
         cidx=$((cidx + 1))
       done
       _sb_plugin_reset
     fi
 
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    printf '  输入编号管理官方插件 [1-%d] / 切自定义插件 [c1..] / [0] 返回\n' "${#official_catalog[@]}"
+    printf '  %s[+]%s 新增自定义插件 (URL 拉取 / 本地导入 / 生成模板)\n' "$GREEN" "$R"
+    printf '  输入 [1-%d] 管官方插件 / [c1..] 管自定义插件 / [+] 新增 / [0] 返回\n' "${#official_catalog[@]}"
     local sel=""
     read -r -p "请选择: " sel || return 0
     [[ "$sel" == "0" || -z "$sel" ]] && return 0
 
-    if [[ "$sel" =~ ^[1-9]$ && "$sel" -le "${#official_catalog[@]}" ]]; then
+    if [[ "$sel" == "+" || "$sel" == "n" || "$sel" == "N" ]]; then
+      sb_plugin_add_custom_menu
+    elif [[ "$sel" =~ ^[1-9]$ && "$sel" -le "${#official_catalog[@]}" ]]; then
       item="${official_catalog[$((sel - 1))]}"
       pid="${item%%:*}"
       if [[ ! -f "$SBOX_PLUGINS_OFFICIAL/${pid}.sh" ]]; then
@@ -271,16 +429,34 @@ sb_plugin_manager_menu() {
         declare -F plugin_menu >/dev/null 2>&1 && has_menu=1
         _sb_plugin_reset
         if [[ "$has_menu" -eq 1 ]]; then
-          printf '  [1] 打开插件菜单  [2] 启用/禁用  [0] 取消\n'
-          local act=""
-          read -r -p "操作: " act || continue
-          case "$act" in
-            1) sb_plugin_run_menu_by_file "$f" ;;
-            2) sb_plugin_toggle "$cid" custom && sb_sync_all ;;
-          esac
+          printf '  [1] 打开插件菜单  [2] 启用/禁用  [3] 编辑源码  [4] 删除插件  [0] 取消\n'
         else
-          sb_plugin_toggle "$cid" custom && sb_sync_all
+          printf '  [2] 启用/禁用  [3] 编辑源码  [4] 删除插件  [0] 取消\n'
         fi
+        local act=""
+        read -r -p "操作: " act || continue
+        case "$act" in
+          1) [[ "$has_menu" -eq 1 ]] && sb_plugin_run_menu_by_file "$f" ;;
+          2) sb_plugin_toggle "$cid" custom && sb_sync_all ;;
+          3)
+            local ed="${EDITOR:-$(command -v nano 2>/dev/null || command -v vi 2>/dev/null || true)}"
+            if [[ -n "$ed" ]]; then
+              "$ed" "$f" || true
+              _sb_validate_plugin_file "$f" && sb_sync_all
+            else
+              sb_warn "未找到 nano/vi 编辑器，文件位于: $f"
+            fi
+            ;;
+          4)
+            read -r -p "确认永久删除自定义插件 [${cid}]? [y/N]: " yn || continue
+            if [[ "$yn" =~ ^[Yy]$ ]]; then
+              rm -f "$f"
+              sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${cid}\"])"
+              sb_ok "已删除自定义插件: ${cid}"
+              sb_sync_all
+            fi
+            ;;
+        esac
       fi
     else
       sb_warn "无效输入。"

@@ -119,6 +119,7 @@ sb_render_config() {
         }
       } else empty end)
     ] as $inbounds |
+    ($p.host.outbound_strategy // (if ($p.host.ipv4_only // false) then "ipv4_only" else "default" end)) as $ostr |
     {
       log: { disabled: false, level: "warn", timestamp: true },
       inbounds: $inbounds,
@@ -126,7 +127,9 @@ sb_render_config() {
       route: {
         rules: (
           [{ action: "sniff" }]
-          + (if ($p.host.ipv4_only // false) then [{ action: "resolve", strategy: "ipv4_only" }] else [] end)
+          + (if ($ostr == "ipv4_only" or $ostr == "ipv6_only" or $ostr == "prefer_ipv4" or $ostr == "prefer_ipv6")
+             then [{ action: "resolve", strategy: $ostr }]
+             else [] end)
         ),
         final: "direct"
       }

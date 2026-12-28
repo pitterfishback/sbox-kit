@@ -171,7 +171,9 @@ if [[ ! -f "$SBOX_PROFILE" ]]; then
       version: 1,
       host: {
         name: $hname, mode: $mode, low_mem: $low, is_nat: $nat,
-        domain: "", v6_addr: "", v4_addr: "", dual_stack: true, ipv4_only: $nat
+        domain: "", v6_addr: "", v4_addr: "",
+        node_stack: "dual", dual_stack: true,
+        outbound_strategy: (if $nat then "ipv4_only" else "default" end), ipv4_only: $nat
       },
       protocols: {
         vless:  { enabled: $evl, port: $pvl, ext_port: $epvl, sni: "www.apple.com" },
