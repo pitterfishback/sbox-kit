@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sbox-kit core/bin/sbox-kit - 主入口与极简控制面板（核心 1-6 + 插件助记字母）
+# sbox-kit core/bin/sbox-kit - 主入口与极简控制面板
 set -euo pipefail
 
 SBOX_CORE_DIR="${SBOX_CORE_DIR:-/opt/sbox-kit}"
@@ -22,115 +22,69 @@ sb_sync_all() {
 }
 
 _sb_enabled_protos_text() {
-  local argo_on="0"
-  if [[ -f "$SBOX_PLUGINS_OFFICIAL/argo.sh" ]] && sb_plugin_is_enabled argo official && [[ -s "$SBOX_DATA_DIR/argo.json" ]]; then
-    argo_on="1"
-  fi
-  local list=()
+  local argo_on=0 list=()
+  [[ -f "$SBOX_PLUGINS_OFFICIAL/argo.sh" ]] && sb_plugin_is_enabled argo official && [[ -s "$SBOX_DATA_DIR/argo.json" ]] && argo_on=1
   [[ "$(sb_get '.protocols.vless.enabled')" == "true" ]]  && list+=("VLESS")
   [[ "$(sb_get '.protocols.hy2.enabled')" == "true" ]]    && list+=("Hy2")
   [[ "$(sb_get '.protocols.tuic5.enabled')" == "true" ]]  && list+=("TUIC5")
   [[ "$(sb_get '.protocols.anytls.enabled')" == "true" ]] && list+=("AnyTLS")
   if [[ "$(sb_get '.protocols.vmess.enabled')" == "true" ]]; then
-    if [[ "$argo_on" == "1" ]]; then
-      list+=("VMess(Argo)")
-    else
-      list+=("VMess")
-    fi
+    [[ "$argo_on" -eq 1 ]] && list+=("VMess(Argo)") || list+=("VMess")
   fi
-  if [[ ${#list[@]} -eq 0 ]]; then
-    echo "无"
-  else
-    local out="${list[0]}" i
-    for ((i = 1; i < ${#list[@]}; i++)); do
-      out="${out} · ${list[$i]}"
-    done
-    echo "$out"
-  fi
+  if [[ ${#list[@]} -eq 0 ]]; then echo "无"; return 0; fi
+  local out="${list[0]}" i
+  for ((i = 1; i < ${#list[@]}; i++)); do out="${out} · ${list[$i]}"; done
+  echo "$out"
+}
+
+_sb_node_stack_short() {
+  case "$(sb_get '.host.node_stack' 'v4_only')" in
+    v6_only) echo "仅 IPv6" ;;
+    dual)    echo "双栈 (V4+V6)" ;;
+    *)       echo "仅 IPv4" ;;
+  esac
 }
 
 _sb_sub_summary_text() {
-  local fmts host_mode pub_url pub_dom
+  local fmts host_mode hlabel="仅单节点"
   fmts="$("$JQ_BIN" -r '(.subscription.formats // []) | map(if .=="flclash" then "Clash" elif .=="v2ray" then "通用链接" elif .=="singbox" then "sing-box" else . end) | join(" / ")' "$SBOX_PROFILE" 2>/dev/null || true)"
   host_mode="$(sb_get '.subscription.hosting' 'none')"
-  pub_url="$(sb_get '.subscription.public_url' '')"
-  pub_dom="${pub_url#https://}"
-  pub_dom="${pub_dom#http://}"
-  pub_dom="${pub_dom%%/*}"
-  local hlabel="仅本地"
-  if [[ "$host_mode" == "static_dir" ]]; then
-    [[ -n "$pub_dom" ]] && hlabel="静态托管 (${pub_dom})" || hlabel="静态托管"
-  elif [[ "$host_mode" == "builtin" ]]; then
-    hlabel="直链插件"
-  fi
-  if [[ -z "$fmts" ]]; then
-    echo "未启用 · ${hlabel}"
-  else
-    echo "${fmts} · ${hlabel}"
-  fi
+  [[ "$host_mode" == "builtin" ]]    && hlabel="内置直链"
+  [[ "$host_mode" == "static_dir" ]] && hlabel="域名托管"
+  [[ -n "$fmts" ]] && echo "${hlabel} (${fmts})" || echo "$hlabel"
 }
 
-_sb_menu_row() {
-  local key="$1" color="$2" title="$3" desc="$4" key_w="${5:-1}"
-  local kpad=$((key_w - ${#key}))
-  [[ "$kpad" -lt 0 ]] && kpad=0
-  local pad_len=12 disp_w spaces
-  disp_w="$(_sb_display_width "$title")"
-  spaces=$((pad_len - disp_w))
-  [[ "$spaces" -lt 2 ]] && spaces=2
-  if [[ -z "$desc" ]]; then
-    printf '  %s[%s]%s%*s %s\n' "$color" "$key" "$R" "$kpad" "" "$title"
-  elif [[ "$desc" == *$'\033'* ]]; then
-    printf '  %s[%s]%s%*s %s%*s%s\n' "$color" "$key" "$R" "$kpad" "" "$title" "$spaces" "" "$desc"
-  else
-    printf '  %s[%s]%s%*s %s%*s%s%s%s\n' "$color" "$key" "$R" "$kpad" "" "$title" "$spaces" "" "$DIM" "$desc" "$R"
-  fi
-}
-
-_sb_pick_proto() {
-  local prompt="${1:-选择协议}"
-  printf '  [1] vless   [2] hy2   [3] tuic5   [4] anytls   [5] vmess   [0] 取消\n' >&2
-  local raw=""
-  read -r -p "${prompt} [1-5 或协议名，回车取消]: " raw || return 1
-  raw="$(_sb_trim "$raw" | tr '[:upper:]' '[:lower:]')"
-  case "$raw" in
-    1|vless)  echo "vless" ;;
-    2|hy2)    echo "hy2" ;;
-    3|tuic5)  echo "tuic5" ;;
-    4|anytls) echo "anytls" ;;
-    5|vmess)  echo "vmess" ;;
-    0|"")     return 1 ;;
-    *)        sb_warn "无效协议: $raw"; return 1 ;;
-  esac
-}
-
-# ==================== [1] 节点与订阅 ====================
-_sb_node_stack_label() {
-  local ns
-  ns="$(sb_get '.host.node_stack' '')"
-  if [[ -z "$ns" ]]; then
-    [[ "$(sb_get '.host.dual_stack' 'true')" == "true" ]] && ns="dual" || ns="v4_only"
-  fi
-  case "$ns" in
-    v6_only) echo "仅 IPv6 (只生成 V6 节点)" ;;
-    v4_only) echo "仅 IPv4 (只生成 V4 节点)" ;;
-    *)       echo "双栈 (V6 + V4 两套节点)" ;;
-  esac
+_sb_pick_formats_interactive() {
+  echo ""
+  printf '  %s选择订阅格式（多选用空格隔开，回车默认 1）%s\n' "$BOLD" "$R"
+  sb_menu_row "1" "$CYAN" "Clash"    "clmi.yaml（FlClash / Clash Verge / Stash）" 12
+  sb_menu_row "2" "$CYAN" "通用链接" "sub.txt（Shadowrocket / v2rayN / NekoBox）" 12
+  sb_menu_row "3" "$CYAN" "sing-box" "sbox.json（sing-box 原生客户端）" 12
+  local fraw="" parsed="" tok="" new_fmts=()
+  while true; do
+    read -r -p "请输入编号（多选用空格隔开，如 1 2 或 1 2 3，回车默认 1）: " fraw || return 1
+    fraw="$(_sb_trim "${fraw:-1}")"; [[ -z "$fraw" ]] && fraw="1"
+    if parsed="$(_sb_parse_space_nums 3 "$fraw")"; then break; fi
+    sb_warn "格式无效，多选请用空格隔开编号（1~3），例如：1 2 或 1 2 3。"
+  done
+  for tok in $parsed; do
+    case "$tok" in 1) new_fmts+=("flclash") ;; 2) new_fmts+=("v2ray") ;; 3) new_fmts+=("singbox") ;; esac
+  done
+  local jarr
+  jarr="$(printf '%s\n' "${new_fmts[@]}" | "$JQ_BIN" -R . | "$JQ_BIN" -s .)"
+  sb_set --argjson fmts "$jarr" '.subscription.formats = $fmts'
 }
 
 _sb_ensure_qrencode() {
-  if command -v qrencode >/dev/null 2>&1; then
-    return 0
-  fi
-  sb_warn "本机尚未安装轻量二维码生成工具 qrencode（仅约 60KB，无后台常驻进程）。"
+  command -v qrencode >/dev/null 2>&1 && return 0
+  sb_warn "本机未安装轻量工具 qrencode（仅约 60KB，无后台进程）。"
   local yn=""
-  read -r -p "是否现在通过 apt 自动安装 qrencode? [Y/n]: " yn || return 1
-  if [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]]; then
+  read -r -p "是否通过 apt 自动安装 qrencode? [Y/n]: " yn || return 1
+  if [[ -z "$yn" || "$(_sb_trim "$yn")" =~ ^[Yy]$ ]]; then
     apt-get update -qq && apt-get install -y -qq qrencode
-    command -v qrencode >/dev/null 2>&1 && { sb_ok "qrencode 安装完成！"; return 0; }
+    command -v qrencode >/dev/null 2>&1 && return 0
   fi
-  sb_err "未安装 qrencode，无法生成终端二维码。"
-  return 1
+  sb_err "未安装 qrencode，无法显示二维码。"; return 1
 }
 
 _sb_show_qr() {
@@ -142,6 +96,7 @@ _sb_show_qr() {
   _sb_pause
 }
 
+# ==================== [1] 节点订阅 ====================
 menu_qr_share() {
   _sb_ensure_qrencode || return 0
   [[ -f "$SBOX_DATA_DIR/links.txt" && -f "$SBOX_DATA_DIR/rendered-nodes.json" ]] || sb_render_subscriptions
@@ -155,35 +110,32 @@ menu_qr_share() {
 
     local sub_labels=() sub_urls=()
     if [[ -n "$pub_url" && -n "$tok" && "$hosting" != "none" ]]; then
-      [[ -f "$sub_dir/clmi.yaml" ]] && { sub_labels+=("Clash 订阅 (适用 FlClash/Clash Verge/Stash)"); sub_urls+=("${pub_url%/}/${tok}/clmi.yaml"); }
-      [[ -f "$sub_dir/sub.txt" ]]   && { sub_labels+=("通用链接订阅 (适用 小火箭/v2rayN/NekoBox)"); sub_urls+=("${pub_url%/}/${tok}/sub.txt"); }
+      [[ -f "$sub_dir/clmi.yaml" ]] && { sub_labels+=("Clash 订阅");        sub_urls+=("${pub_url%/}/${tok}/clmi.yaml"); }
+      [[ -f "$sub_dir/sub.txt" ]]   && { sub_labels+=("通用链接订阅");      sub_urls+=("${pub_url%/}/${tok}/sub.txt"); }
       [[ -f "$sub_dir/sbox.json" ]] && { sub_labels+=("sing-box 原生订阅"); sub_urls+=("${pub_url%/}/${tok}/sbox.json"); }
     fi
 
     local node_names=() node_links=() nm ln
     while IFS=$'\t' read -r nm ln; do
       [[ -n "$ln" ]] || continue
-      node_names+=("$nm")
-      node_links+=("$ln")
+      node_names+=("$nm"); node_links+=("$ln")
     done < <(sb_render_named_links "$SBOX_DATA_DIR/rendered-nodes.json" 2>/dev/null || true)
 
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '                  📱 二维码扫码分享\n'
+    printf '                   📱 二维码分享\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
-
     if [[ ${#sub_urls[@]} -gt 0 ]]; then
-      printf '  %s【整份订阅二维码 · 手机代理软件一扫导入】%s\n' "$BOLD" "$R"
+      printf '  %s【整份订阅二维码】%s\n' "$BOLD" "$R"
+      printf '    %s[a]%s  一次性展示全部整份订阅二维码与链接\n' "$GREEN" "$R"
       local si
       for ((si = 0; si < ${#sub_urls[@]}; si++)); do
         printf '    %s[s%d]%s %s\n' "$GREEN" "$((si + 1))" "$R" "${sub_labels[$si]}"
       done
       echo ""
     fi
-
-    printf '  %s【单个节点二维码 · 免域名直扫可用】%s\n' "$BOLD" "$R"
+    printf '  %s【单个节点二维码】%s\n' "$BOLD" "$R"
     local ni max_n=${#node_links[@]}
-    [[ ${#node_names[@]} -lt $max_n ]] && max_n=${#node_names[@]}
     if [[ $max_n -eq 0 ]]; then
       printf '    %s(暂无可用节点)%s\n' "$DIM" "$R"
     else
@@ -191,21 +143,19 @@ menu_qr_share() {
         printf '    %s[%2d]%s %s\n' "$CYAN" "$((ni + 1))" "$R" "${node_names[$ni]}"
       done
     fi
-
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    printf '  输入 s1.. 扫订阅 / 输入 1-%d 扫单节点 / [0] 返回\n' "$max_n"
+    printf '  输入 a 批量扫订阅 / s1.. 单扫订阅 / 1-%d 扫单节点 / [0] 返回\n' "$max_n"
     local sel=""
     read -r -p "请选择 [回车返回]: " sel || return 0
     sel="$(_sb_trim "$sel" | tr '[:upper:]' '[:lower:]')"
     [[ "$sel" == "0" || -z "$sel" ]] && return 0
 
-    if [[ "$sel" =~ ^s([0-9]+)$ ]]; then
+    if [[ "$sel" == "a" && ${#sub_urls[@]} -gt 0 ]]; then
+      sb_print_share_summary
+      _sb_pause
+    elif [[ "$sel" =~ ^s([0-9]+)$ && "${BASH_REMATCH[1]}" -ge 1 && "${BASH_REMATCH[1]}" -le "${#sub_urls[@]}" ]]; then
       local idx="${BASH_REMATCH[1]}"
-      if [[ "$idx" -ge 1 && "$idx" -le "${#sub_urls[@]}" ]]; then
-        _sb_show_qr "${sub_labels[$((idx - 1))]}" "${sub_urls[$((idx - 1))]}"
-      else
-        sb_warn "无效订阅编号: $sel"
-      fi
+      _sb_show_qr "${sub_labels[$((idx - 1))]}" "${sub_urls[$((idx - 1))]}"
     elif [[ "$sel" =~ ^[0-9]+$ && "$sel" -ge 1 && "$sel" -le "$max_n" ]]; then
       _sb_show_qr "${node_names[$((sel - 1))]}" "${node_links[$((sel - 1))]}"
     else
@@ -225,95 +175,69 @@ menu_nodes_and_sub() {
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '                   📡 节点订阅\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '  当前订阅格式 : %s\n' "$(_sb_sub_summary_text)"
-    printf '  节点地址模式 : %s\n' "$(_sb_node_stack_label)"
-    printf '  静态输出目录 : %s\n' "${sub_dir:-未生成}"
+    printf '  订阅状态 : %s  ·  节点: %s\n' "$(_sb_sub_summary_text)" "$(_sb_node_stack_short)"
     if [[ -n "$pub_url" && -n "$tok" && "$hosting" != "none" ]]; then
-      [[ -f "$sub_dir/clmi.yaml" ]] && printf '  Clash 订阅   : %s/%s/clmi.yaml\n' "${pub_url%/}" "$tok"
-      [[ -f "$sub_dir/sub.txt" ]]   && printf '  通用链接订阅 : %s/%s/sub.txt\n' "${pub_url%/}" "$tok"
-      [[ -f "$sub_dir/sbox.json" ]] && printf '  sing-box 原生: %s/%s/sbox.json\n' "${pub_url%/}" "$tok"
+      [[ -f "$sub_dir/clmi.yaml" ]] && printf '  Clash    : %s/%s/clmi.yaml\n' "${pub_url%/}" "$tok"
+      [[ -f "$sub_dir/sub.txt" ]]   && printf '  通用链接 : %s/%s/sub.txt\n' "${pub_url%/}" "$tok"
+      [[ -f "$sub_dir/sbox.json" ]] && printf '  sing-box : %s/%s/sbox.json\n' "${pub_url%/}" "$tok"
     fi
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    printf '  [1] 打印全部单节点分享链接\n'
-    printf '  [2] 立即刷新配置与订阅\n'
-    printf '  [3] 勾选订阅格式 (Clash · 通用链接 · sing-box)\n'
-    printf '  [4] 设置订阅托管方式与公网域名 (查看 Caddy 示例)\n'
-    printf '  [5] 切换节点地址模式 (双栈 V6+V4 / 仅 IPv6 / 仅 IPv4)\n'
-    printf '  [6] 二维码扫码分享 (订阅链接 / 单个节点)\n'
-    printf '  [0] 返回\n'
+    sb_menu_row "1" "$CYAN" "查看节点"   "显示本机全部单节点（可直接复制导入）" 12
+    sb_menu_row "2" "$CYAN" "二维码分享" "扫整份订阅或单个节点（支持批量出码）" 12
+    sb_menu_row "3" "$CYAN" "订阅方式"   "切换内置直链 / 域名托管 / 仅单节点并选格式" 12
+    sb_menu_row "4" "$CYAN" "节点地址"   "切换 仅 IPv4 / 仅 IPv6 / 双栈 (V4+V6)" 12
+    sb_menu_row "5" "$CYAN" "刷新订阅"   "立即重新生成配置与订阅文件" 12
+    sb_menu_row "0" "$CYAN" "返回"       "" 12
     local sel=""
-    read -r -p "请选择 [0-6, 回车返回]: " sel || return 0
-    sel="$(_sb_trim "$sel")"
-    case "$sel" in
+    read -r -p "请选择 [0-5，回车返回]: " sel || return 0
+    case "$(_sb_trim "$sel")" in
       1)
         [[ -f "$SBOX_DATA_DIR/links.txt" ]] || sb_render_subscriptions
         echo ""
-        if [[ -s "$SBOX_DATA_DIR/links.txt" ]]; then
-          cat "$SBOX_DATA_DIR/links.txt"
-        else
-          sb_warn "暂无可用节点链接。"
-        fi
+        [[ -s "$SBOX_DATA_DIR/links.txt" ]] && cat "$SBOX_DATA_DIR/links.txt" || sb_warn "暂无可用节点。"
         _sb_pause
         ;;
-      2) sb_sync_all || true ;;
+      2) menu_qr_share || true ;;
       3)
         echo ""
-        printf '  %s[1]%s Clash       clmi.yaml（FlClash / Clash Verge / Stash）\n' "$CYAN" "$R"
-        printf '  %s[2]%s 通用链接    sub.txt（Shadowrocket / v2rayN / NekoBox）\n' "$CYAN" "$R"
-        printf '  %s[3]%s sing-box    sbox.json（sing-box 原生客户端）\n' "$CYAN" "$R"
-        local fraw="" parsed="" tok="" new_fmts=()
-        read -r -p "请输入编号（多选用空格隔开，如 1 2 或 1 2 3，输入 0 关闭全部，回车取消）: " fraw || continue
-        fraw="$(_sb_trim "$fraw")"
-        [[ -n "$fraw" ]] || continue
-        if [[ "$fraw" == "0" ]]; then
-          sb_set '.subscription.formats = []'
-          sb_render_subscriptions || true
-          sb_ok "已关闭所有订阅文件输出（仍可查看单节点链接）。"
-          continue
-        fi
-        if ! parsed="$(_sb_parse_space_nums 3 "$fraw")"; then
-          sb_warn "格式无效，多选请用空格隔开编号（1~3），例如：1 2 或 1 2 3。"
-          continue
-        fi
-        for tok in $parsed; do
-          case "$tok" in
-            1) new_fmts+=("flclash") ;;
-            2) new_fmts+=("v2ray") ;;
-            3) new_fmts+=("singbox") ;;
-          esac
-        done
-        local jarr
-        jarr="$(printf '%s\n' "${new_fmts[@]}" | "$JQ_BIN" -R . | "$JQ_BIN" -s .)"
-        sb_set --argjson fmts "$jarr" '.subscription.formats = $fmts'
-        sb_render_subscriptions || true
-        sb_ok "订阅格式已更新！"
-        ;;
-      4)
-        printf '  [1] 仅本机保存 (不挂网页，直接复制节点链接或扫码，适合极简小鸡)\n'
-        printf '  [2] 交给已有网站程序托管 (如 Caddy / Nginx，0 额外进程)\n'
-        printf '  %s提示：如无域名且想生成整份订阅链接，可在主菜单 [4] 插件管理开启「订阅直链」插件。%s\n' "$DIM" "$R"
+        printf '  %s选择订阅输出方式：%s\n' "$BOLD" "$R"
+        sb_menu_row "1" "$CYAN" "内置直链"   "启用轻量「订阅直链」插件，直接生成整份订阅链接与二维码" 12
+        sb_menu_row "2" "$CYAN" "域名托管"   "需自备已解析域名，交由 Caddy/Nginx 提供 HTTPS 静态托管" 12
+        sb_menu_row "3" "$CYAN" "仅单节点"   "关闭整份订阅链接（停用直链插件），只保留本机单节点" 12
         local hm=""
-        read -r -p "选择托管方式 [1-2]: " hm || continue
-        hm="$(_sb_trim "$hm")"
-        if [[ "$hm" == "1" ]]; then
-          sb_set '.subscription.hosting = "none"'
-          sb_ok "已设为仅本机保存。"
-        elif [[ "$hm" == "2" ]]; then
-          local u="" host_disp=""
-          read -r -p "请输入公网订阅域名（如 https://sub.example.com，留空不改）: " u || continue
-          u="$(_sb_trim "$u")"
-          u="${u%/}"
-          sb_set '.subscription.hosting = "static_dir"'
-          if [[ -n "$u" ]]; then
-            sb_set --arg u "$u" '.subscription.public_url = $u'
-          else
-            u="$(sb_get '.subscription.public_url' 'https://sub.example.com')"
-          fi
-          host_disp="${u#https://}"
-          host_disp="${host_disp#http://}"
-          host_disp="${host_disp%%/*}"
-          sb_ok "已设为交给已有网站程序托管，Caddy 参考配置："
-          cat <<EOF
+        read -r -p "请选择 [1-3，回车取消]: " hm || continue
+        case "$(_sb_trim "$hm")" in
+          1)
+            _sb_pick_formats_interactive || continue
+            if [[ ! -f "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh" ]]; then
+              sb_plugin_install_official "sub-httpd" || true
+            else
+              sb_set '.plugins.enabled = ((.plugins.enabled // []) + ["sub-httpd"] | unique)'
+              _sb_plugin_load "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh"
+              _sh_set '.mode = "daemon"'
+              _sh_ensure_busybox && _sh_write_service && systemctl restart sbox-sub-httpd.service || true
+              _sh_sync_profile_url
+              _sb_plugin_reset
+            fi
+            sb_render_subscriptions || true
+            sb_ok "已启用内置订阅直链并刷新订阅！"
+            sb_firewall_hint 1 || true
+            ;;
+          2)
+            _sb_pick_formats_interactive || continue
+            # 若之前开着内置直链，先优雅停掉避免双开
+            if [[ -f "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh" ]] && sb_plugin_is_enabled sub-httpd official; then
+              sb_plugin_toggle "sub-httpd" official || true
+            fi
+            local u="" host_disp=""
+            read -r -p "请输入已解析到本机的 HTTPS 域名（如 https://sub.example.com）: " u || continue
+            u="$(_sb_trim "$u")"; u="${u%/}"
+            sb_set '.subscription.hosting = "static_dir"'
+            [[ -n "$u" ]] && sb_set --arg u "$u" '.subscription.public_url = $u' || u="$(sb_get '.subscription.public_url' 'https://sub.example.com')"
+            sb_render_subscriptions || true
+            host_disp="${u#https://}"; host_disp="${host_disp#http://}"; host_disp="${host_disp%%/*}"
+            sb_ok "已切换为域名静态托管，Caddy 参考配置（需本机自行安装 Caddy）："
+            cat <<EOF
 
   ${host_disp:-sub.example.com} {
       @subfile path_regexp ^/[0-9a-fA-F-]+/(clmi\.yaml|sub\.txt|links\.txt|sbox\.json)$
@@ -321,29 +245,35 @@ menu_nodes_and_sub() {
           root * ${SBOX_SUB_PUBLIC_DIR}
           file_server
       }
-      handle {
-          respond 404
-      }
+      handle { respond 404 }
   }
 EOF
-          _sb_pause
-        fi
-        ;;
-      5)
-        printf '  [1] 仅 IPv6 (只生成 V6 节点，连接通常更快更干净)\n'
-        printf '  [2] 仅 IPv4 (只生成 V4 节点，纯 V4 环境用)\n'
-        printf '  [3] 双栈 V6 + V4 (同时生成两套节点，互为备用)\n'
-        local sm=""
-        read -r -p "选择节点地址模式 [1-3]: " sm || continue
-        sm="$(_sb_trim "$sm")"
-        case "$sm" in
-          1) sb_set '.host.node_stack = "v6_only" | .host.dual_stack = false' && (sb_render_subscriptions || true) && sb_ok "已切换为：仅 IPv6 节点（订阅已刷新）" ;;
-          2) sb_set '.host.node_stack = "v4_only" | .host.dual_stack = false' && (sb_render_subscriptions || true) && sb_ok "已切换为：仅 IPv4 节点（订阅已刷新）" ;;
-          3) sb_set '.host.node_stack = "dual" | .host.dual_stack = true' && (sb_render_subscriptions || true) && sb_ok "已切换为：双栈 V6 + V4 节点（订阅已刷新）" ;;
-          *) sb_warn "无效选择" ;;
+            _sb_pause
+            ;;
+          3)
+            if [[ -f "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh" ]] && sb_plugin_is_enabled sub-httpd official; then
+              sb_plugin_toggle "sub-httpd" official || true
+            fi
+            sb_set '.subscription.hosting = "none" | .subscription.public_url = "" | .subscription.formats = []'
+            sb_render_subscriptions || true
+            sb_ok "已停用整份订阅链接，仅保留单节点与扫码。"
+            ;;
         esac
         ;;
-      6) menu_qr_share || true ;;
+      4)
+        echo ""
+        sb_menu_row "1" "$CYAN" "仅 IPv4"  "只生成 IPv4 节点（兼容性最好）" 12
+        sb_menu_row "2" "$CYAN" "仅 IPv6"  "只生成 IPv6 节点（直连通常更快）" 12
+        sb_menu_row "3" "$CYAN" "双栈输出" "同时生成 IPv4 + IPv6 两套节点" 12
+        local sm=""
+        read -r -p "请选择 [1-3，回车取消]: " sm || continue
+        case "$(_sb_trim "$sm")" in
+          1) sb_set '.host.node_stack = "v4_only" | .host.dual_stack = false' && (sb_render_subscriptions || true) && sb_ok "已切换为：仅 IPv4" ;;
+          2) sb_set '.host.node_stack = "v6_only" | .host.dual_stack = false' && (sb_render_subscriptions || true) && sb_ok "已切换为：仅 IPv6" ;;
+          3) sb_set '.host.node_stack = "dual" | .host.dual_stack = true'     && (sb_render_subscriptions || true) && sb_ok "已切换为：双栈 (V4+V6)" ;;
+        esac
+        ;;
+      5) sb_sync_all || true; _sb_pause ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;
     esac
@@ -351,7 +281,12 @@ EOF
 }
 
 # ==================== [2] 协议参数 ====================
+_sb_proto_transport() {
+  case "$1" in hy2|tuic5) echo "udp" ;; *) echo "tcp" ;; esac
+}
+
 menu_protocols() {
+  local plist=(vless hy2 tuic5 anytls vmess)
   while true; do
     local is_nat
     is_nat="$(sb_get '.host.is_nat' 'false')"
@@ -359,129 +294,129 @@ menu_protocols() {
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '                   🔧 协议参数\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    local p en port ext
-    for p in vless hy2 tuic5 anytls vmess; do
+    local i=1 p en port ext trp
+    for p in "${plist[@]}"; do
       en="$(sb_get ".protocols.${p}.enabled" "false")"
       port="$(sb_get ".protocols.${p}.port" "-")"
       ext="$(sb_get ".protocols.${p}.ext_port" "$port")"
+      trp="$(_sb_proto_transport "$p" | tr '[:lower:]' '[:upper:]')"
       if [[ "$en" == "true" ]]; then
         if [[ "$is_nat" == "true" && "$ext" != "$port" ]]; then
-          printf '  %-8s : %s已启用%s  内网:%s → 外网:%s\n' "$p" "$GREEN" "$R" "$port" "$ext"
+          printf '  [%d] %-8s %s● 已启%s  内网:%s → 外网:%s (%s)\n' "$i" "$p" "$GREEN" "$R" "$port" "$ext" "$trp"
         else
-          printf '  %-8s : %s已启用%s  端口:%s\n' "$p" "$GREEN" "$R" "$port"
+          printf '  [%d] %-8s %s● 已启%s  端口:%s (%s)\n' "$i" "$p" "$GREEN" "$R" "$port" "$trp"
         fi
       else
-        printf '  %-8s : %s未启用%s\n' "$p" "$DIM" "$R"
+        printf '  [%d] %-8s %s○ 未启%s  %s(预留端口:%s)%s\n' "$i" "$p" "$DIM" "$R" "$DIM" "$port" "$R"
       fi
+      i=$((i + 1))
     done
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    printf '  [1] 开关协议 (5 选 N)\n'
-    printf '  [2] 修改协议端口 (支持 NAT 内/外端口)\n'
-    printf '  [3] 更换 VLESS-Reality 伪装域名 (SNI)\n'
-    printf '  [4] 更换全局 UUID / 密码\n'
-    printf '  [5] 重新签发 10 年自签证书 / 设置自定义真证书路径\n'
-    printf '  [0] 返回\n'
+    sb_menu_row "1" "$CYAN" "开关协议" "开启或关闭协议（支持空格多选，如 3 4）" 12
+    sb_menu_row "2" "$CYAN" "修改端口" "修改监听端口（支持 NAT 与防火墙联动）" 12
+    sb_menu_row "3" "$CYAN" "伪装域名" "更换 VLESS-Reality 的 SNI 伪装域名" 12
+    sb_menu_row "4" "$CYAN" "更换 UUID" "重新生成全局 UUID 与连接密码" 12
+    sb_menu_row "5" "$CYAN" "证书管理" "设置自签证书 / 绑定自有真证书" 12
+    sb_menu_row "0" "$CYAN" "返回"     "" 12
     local sel=""
-    read -r -p "请选择 [0-5, 回车返回]: " sel || return 0
-    sel="$(_sb_trim "$sel")"
-    case "$sel" in
+    read -r -p "请选择 [0-5，回车返回]: " sel || return 0
+    case "$(_sb_trim "$sel")" in
       1)
-        local target=""
-        target="$(_sb_pick_proto '切换哪项协议开关')" || continue
-        local cur next
-        cur="$(sb_get ".protocols.${target}.enabled" "false")"
-        [[ "$cur" == "true" ]] && next="false" || next="true"
-        sb_set --arg t "$target" --argjson v "$next" '.protocols[$t].enabled = $v'
-        if sb_sync_all; then
-          if [[ "$target" == "vmess" && "$next" == "true" ]] && ! sb_plugin_is_enabled argo official; then
-            sb_warn "当前 VMess 为无 TLS 基础模式，适合套 CDN 回源，建议勿国内长期裸 IP 直连。"
-          fi
+        local raw="" parsed="" tok="" target="" cur="" next="" opened_any=0 closed_list=()
+        read -r -p "输入要切换开关的协议编号（多选用空格隔开，如 3 4，回车取消）: " raw || continue
+        raw="$(_sb_trim "$raw")"; [[ -n "$raw" ]] || continue
+        if ! parsed="$(_sb_parse_space_nums 5 "$raw")"; then
+          sb_warn "格式无效，请用空格隔开编号（1~5），例如：3 4"
+          continue
+        fi
+        for tok in $parsed; do
+          target="${plist[$((tok - 1))]}"
+          cur="$(sb_get ".protocols.${target}.enabled" "false")"
+          [[ "$cur" == "true" ]] && next="false" || next="true"
+          sb_set --arg t "$target" --argjson v "$next" '.protocols[$t].enabled = $v'
           if [[ "$next" == "true" ]]; then
-            sb_firewall_hint 1 || true
+            opened_any=1
+            sb_info "已开启 ${target}（端口 $(sb_get ".protocols.${target}.port")）"
+          else
+            closed_list+=("$(_sb_proto_transport "$target")|$(sb_get ".protocols.${target}.port")|${target}")
+            sb_info "已关闭 ${target}（原端口 $(sb_get ".protocols.${target}.port")）"
           fi
-        else
-          sb_set --arg t "$target" --argjson v "$cur" '.protocols[$t].enabled = $v'
-          sb_warn "切换协议未能生效，已恢复原配置。"
+        done
+        if sb_sync_all; then
+          local ci cproto cport cname
+          for ci in "${closed_list[@]}"; do
+            IFS='|' read -r cproto cport cname <<< "$ci"
+            sb_firewall_close_port "$cproto" "$cport"
+          done
+          [[ "$opened_any" -eq 1 ]] && (sb_firewall_hint 1 || true)
         fi
         ;;
       2)
-        local target="" old_p old_ext new_p new_ext
-        target="$(_sb_pick_proto '修改哪项协议端口')" || continue
+        local num="" target="" old_p old_ext new_p new_ext
+        read -r -p "修改哪项协议端口 [1-5，回车取消]: " num || continue
+        num="$(_sb_trim "$num")"
+        [[ "$num" =~ ^[1-5]$ ]] || { [[ -n "$num" ]] && sb_warn "请输入 1~5"; continue; }
+        target="${plist[$((num - 1))]}"
         old_p="$(sb_get ".protocols.${target}.port")"
         old_ext="$(sb_get ".protocols.${target}.ext_port" "$old_p")"
-        read -r -p "输入新的监听端口 (当前 ${old_p}，留空取消): " new_p || continue
-        new_p="$(_sb_trim "$new_p")"
-        [[ -n "$new_p" ]] || continue
+        read -r -p "新的监听端口 (当前 ${old_p}，留空取消): " new_p || continue
+        new_p="$(_sb_trim "$new_p")"; [[ -n "$new_p" ]] || continue
         sb_valid_port "$new_p" || { sb_err "端口无效 (需 1~65535)"; continue; }
         new_ext="$new_p"
         if [[ "$is_nat" == "true" ]]; then
-          read -r -p "NAT 面板外部映射端口 (回车同监听端口 ${new_p}): " new_ext || continue
-          new_ext="$(_sb_trim "$new_ext")"
-          [[ -z "$new_ext" ]] && new_ext="$new_p"
-          sb_valid_port "$new_ext" || { sb_err "外部端口无效 (需 1~65535)"; continue; }
+          read -r -p "NAT 面板外部端口 (回车同监听端口 ${new_p}): " new_ext || continue
+          new_ext="$(_sb_trim "$new_ext")"; [[ -z "$new_ext" ]] && new_ext="$new_p"
+          sb_valid_port "$new_ext" || { sb_err "外部端口无效"; continue; }
         fi
         sb_set --arg t "$target" --argjson p "$new_p" --argjson ep "$new_ext" '.protocols[$t].port = $p | .protocols[$t].ext_port = $ep'
         if sb_sync_all; then
-          sb_info "端口已变更 (${old_p} → ${new_p})，如需回收旧端口请手动从防火墙移除。"
+          sb_ok "${target} 端口已变更为 ${new_p}"
+          [[ "$old_p" != "$new_p" ]] && sb_firewall_close_port "$(_sb_proto_transport "$target")" "$old_p"
           sb_firewall_hint 1 || true
         else
           sb_set --arg t "$target" --argjson p "$old_p" --argjson ep "$old_ext" '.protocols[$t].port = $p | .protocols[$t].ext_port = $ep'
-          sb_warn "新端口未能生效（可能被其他程序占用），已还原为原端口 ${old_p}。"
+          sb_warn "新端口未能生效（可能被占用），已还原为原端口 ${old_p}。"
         fi
         ;;
       3)
         local nsni=""
-        read -r -p "输入新的 Reality SNI 域名 (当前 $(sb_get '.protocols.vless.sni')): " nsni || continue
+        read -r -p "新的 Reality SNI 域名 (当前 $(sb_get '.protocols.vless.sni')): " nsni || continue
         nsni="$(_sb_trim "$nsni")"
-        if sb_validate_host "$nsni"; then
-          sb_set --arg s "$nsni" '.protocols.vless.sni = $s'
-          sb_sync_all || true
-        else
-          sb_err "域名格式无效"
-        fi
+        sb_validate_host "$nsni" && { sb_set --arg s "$nsni" '.protocols.vless.sni = $s'; sb_sync_all || true; } || sb_err "域名格式无效"
         ;;
       4)
         local yn=""
-        read -r -p "确认重新生成全局 UUID 与密码？（旧客户端需刷新订阅）[y/N]: " yn || continue
-        if [[ "$yn" =~ ^[Yy]$ ]]; then
-          local nu np
-          nu="$(sb_gen_uuid)"
-          np="$(sb_gen_uuid)"
-          sb_set --arg u "$nu" --arg p "$np" '.auth.uuid = $u | .auth.password = $p'
+        read -r -p "确认重新生成全局 UUID 与密码？（客户端需刷新订阅）[y/N]: " yn || continue
+        if [[ "$(_sb_trim "$yn")" =~ ^[Yy]$ ]]; then
+          sb_set --arg u "$(sb_gen_uuid)" --arg p "$(sb_gen_uuid)" '.auth.uuid = $u | .auth.password = $p'
           sb_sync_all || true
         fi
         ;;
       5)
-        printf '  [1] 重新签发 10 年自签证书\n  [2] 指定本机已有真证书路径 (免 skip-cert-verify)\n'
+        printf '  [1] 重新签发 10 年自签证书   [2] 绑定本机已有真证书路径\n'
         local cm=""
-        read -r -p "选择 [1-2]: " cm || continue
-        cm="$(_sb_trim "$cm")"
-        if [[ "$cm" == "1" ]]; then
-          local cn=""
-          read -r -p "自签证书 SNI (回车默认 www.bing.com): " cn || continue
-          cn="$(_sb_trim "$cn")"
-          cn="${cn:-www.bing.com}"
-          if sb_validate_host "$cn"; then
-            sb_gen_self_signed_cert "$cn"
-            sb_set --arg s "$cn" '.certs.mode = "self_signed" | .certs.sni = $s'
-            sb_sync_all || true
-          else
-            sb_err "SNI 域名格式无效"
-          fi
-        elif [[ "$cm" == "2" ]]; then
-          local cp="" kp="" sn=""
-          read -r -p "证书路径 (cert.pem): " cp || continue
-          read -r -p "私钥路径 (private.key): " kp || continue
-          read -r -p "对应证书域名 (SNI): " sn || continue
-          cp="$(_sb_trim "$cp")"; kp="$(_sb_trim "$kp")"; sn="$(_sb_trim "$sn")"
-          if [[ -f "$cp" && -f "$kp" ]] && sb_validate_host "$sn"; then
-            sb_set --arg c "$cp" --arg k "$kp" --arg s "$sn" \
-              '.certs.mode = "custom" | .certs.cert_path = $c | .certs.key_path = $k | .certs.sni = $s'
-            sb_sync_all || true
-          else
-            sb_err "证书文件不存在或域名无效"
-          fi
-        fi
+        read -r -p "选择 [1-2，回车取消]: " cm || continue
+        case "$(_sb_trim "$cm")" in
+          1)
+            local cn=""
+            read -r -p "自签证书 SNI (回车默认 www.bing.com): " cn || continue
+            cn="$(_sb_trim "${cn:-www.bing.com}")"
+            sb_validate_host "$cn" && { sb_gen_self_signed_cert "$cn"; sb_set --arg s "$cn" '.certs.mode = "self_signed" | .certs.sni = $s'; sb_sync_all || true; } || sb_err "域名无效"
+            ;;
+          2)
+            local cp="" kp="" sn=""
+            read -r -p "证书路径 (cert.pem): " cp || continue
+            read -r -p "私钥路径 (private.key): " kp || continue
+            read -r -p "对应证书域名 (SNI): " sn || continue
+            cp="$(_sb_trim "$cp")"; kp="$(_sb_trim "$kp")"; sn="$(_sb_trim "$sn")"
+            if [[ -f "$cp" && -f "$kp" ]] && sb_validate_host "$sn"; then
+              sb_set --arg c "$cp" --arg k "$kp" --arg s "$sn" '.certs.mode = "custom" | .certs.cert_path = $c | .certs.key_path = $k | .certs.sni = $s'
+              sb_sync_all || true
+            else
+              sb_err "证书文件不存在或域名无效"
+            fi
+            ;;
+        esac
         ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;
@@ -491,12 +426,7 @@ menu_protocols() {
 
 # ==================== [5] 体检优化 ====================
 _sb_outbound_strategy_label() {
-  local st
-  st="$(sb_get '.host.outbound_strategy' '')"
-  if [[ -z "$st" ]]; then
-    [[ "$(sb_get '.host.ipv4_only' 'false')" == "true" ]] && st="ipv4_only" || st="default"
-  fi
-  case "$st" in
+  case "$(sb_get '.host.outbound_strategy' 'default')" in
     ipv4_only)   echo "${YELLOW}仅 IPv4 (ipv4_only)${R}" ;;
     ipv6_only)   echo "${YELLOW}仅 IPv6 (ipv6_only)${R}" ;;
     prefer_ipv4) echo "${CYAN}IPv4 优先 (prefer_ipv4)${R}" ;;
@@ -505,72 +435,92 @@ _sb_outbound_strategy_label() {
   esac
 }
 
-# 实时检测本机可优化项，每行输出 "短标签|具体建议"
 _sb_collect_advice() {
-  # 1. BBR 拥塞控制检测（仅在可调内核环境下提示）
-  if [[ -w /proc/sys/net/ipv4/tcp_congestion_control ]]; then
-    local cc
-    cc="$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo '')"
-    if [[ -n "$cc" && "$cc" != "bbr" ]]; then
-      printf 'BBR|当前拥塞算法为 %s，建议在 [4] 插件管理 -> [1] 推荐插件 开启「BBR 加速」提升跨国速度\n' "$cc"
-    fi
+  # 1. 防火墙端口拦截检测（最高优先级）
+  local blk=() line
+  while IFS= read -r line; do [[ -n "$line" ]] && blk+=("$line"); done < <(sb_firewall_blocked_ports)
+  if [[ ${#blk[@]} -gt 0 ]]; then
+    printf '端口|检测到 %d 个必须端口未在 %s 放行（%s），请选 [5] 一键放行，否则节点/订阅将无法连接\n' "${#blk[@]}" "$(sb_firewall_type)" "${blk[*]}"
   fi
-
-  # 2. VMess 开启但未配 Argo 隧道
+  # 2. BBR
+  if [[ -w /proc/sys/net/ipv4/tcp_congestion_control ]]; then
+    local cc; cc="$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true)"
+    [[ -n "$cc" && "$cc" != "bbr" ]] && printf 'BBR|当前拥塞算法为 %s，建议在 [4] 插件管理 开启「BBR 加速」提升跨国速度\n' "$cc"
+  fi
+  # 3. VMess 未配 Argo
   if [[ "$(sb_get '.protocols.vmess.enabled' 'false')" == "true" ]]; then
     if ! ([[ -f "$SBOX_PLUGINS_OFFICIAL/argo.sh" ]] && sb_plugin_is_enabled argo official && [[ -s "$SBOX_DATA_DIR/argo.json" ]]); then
-      printf 'Argo|VMess 当前为无 TLS 基础模式，建议在 [4] 插件管理 开启「Argo 隧道」升级 443 加密通道（或在 [2] 协议参数 关闭 VMess）\n'
+      printf 'Argo|VMess 当前为无 TLS 基础模式，建议在 [4] 插件管理 开启「Argo 隧道」升级加密通道（或在 [2] 关闭 VMess）\n'
     fi
   fi
-
-  # 3. 订阅链接为 HTTP 明文直链
+  # 4. HTTP 明文订阅
   local hosting pub_url
-  hosting="$(sb_get '.subscription.hosting' 'none')"
-  pub_url="$(sb_get '.subscription.public_url' '')"
+  hosting="$(sb_get '.subscription.hosting' 'none')"; pub_url="$(sb_get '.subscription.public_url' '')"
   if [[ "$hosting" != "none" && "$pub_url" == http://* ]]; then
-    printf 'HTTPS|当前订阅走 HTTP 明文：有域名建议搭配 Caddy/Nginx 反代升级 HTTPS（见 [1]->[4] 示例）；无域名建议在「订阅直链」切为 5 分钟临时模式减少端口暴露\n'
+    printf 'HTTPS|当前订阅走 HTTP 明文：有域名建议改用 Caddy 域名托管升级 HTTPS；无域名建议在「订阅直链」切为 5 分钟临时模式\n'
   fi
-
-  # 4. 快捷分流指向本地 SOCKS5 但端口未监听
+  # 5. 快捷分流指向未监听 SOCKS5
   if [[ -f "$SBOX_PLUGINS_OFFICIAL/route-preset.sh" ]] && sb_plugin_is_enabled route-preset official && [[ -s "$SBOX_DATA_DIR/route-preset.json" ]]; then
-    local need_socks shost sport
-    need_socks="$("$JQ_BIN" -r 'if (.ai_mode=="socks" or .stream_mode=="socks" or ((.custom_socks_domains // []) | length) > 0) then "1" else "0" end' "$SBOX_DATA_DIR/route-preset.json" 2>/dev/null || echo 0)"
-    if [[ "$need_socks" == "1" ]]; then
-      shost="$("$JQ_BIN" -r '.socks_host // "127.0.0.1"' "$SBOX_DATA_DIR/route-preset.json" 2>/dev/null || echo 127.0.0.1)"
-      sport="$("$JQ_BIN" -r '.socks_port // 40000' "$SBOX_DATA_DIR/route-preset.json" 2>/dev/null || echo 40000)"
-      if ! ss -tln 2>/dev/null | grep -E "[:.]${sport}[[:space:]]" >/dev/null; then
-        printf '代理|「快捷分流」已指向本地代理 %s:%s 但端口未监听，建议到 [4] 插件管理 安装并启动「赛风/WARP」\n' "$shost" "$sport"
-      fi
+    local need_s sp
+    need_s="$("$JQ_BIN" -r 'if (.ai_mode=="socks" or .stream_mode=="socks" or ((.custom_socks_domains // []) | length) > 0) then "1" else "0" end' "$SBOX_DATA_DIR/route-preset.json" 2>/dev/null || echo 0)"
+    if [[ "$need_s" == "1" ]]; then
+      sp="$(sb_json_get "$SBOX_DATA_DIR/route-preset.json" '.socks_port' '40000')"
+      ss -tln 2>/dev/null | grep -E "[:.]${sp}[[:space:]]" >/dev/null || printf '代理|「快捷分流」指向本地端口 %s 但未监听，建议启动「赛风/WARP」插件\n' "$sp"
     fi
   fi
 }
 
 _sb_advice_summary_line() {
-  local tags=() line tag msg
-  while IFS= read -r line; do
-    [[ -n "$line" ]] || continue
-    tag="${line%%|*}"
-    tags+=("$tag")
-  done < <(_sb_collect_advice)
-
+  local tags=() line
+  while IFS= read -r line; do [[ -n "$line" ]] && tags+=("${line%%|*}"); done < <(_sb_collect_advice)
   local cnt=${#tags[@]}
-  if [[ "$cnt" -eq 0 ]]; then
-    echo "节点测速 / 送中检测 / 访问外网 IP 策略"
-    return 0
-  fi
+  [[ "$cnt" -eq 0 ]] && { echo "本机体检 / 节点实测 / 插件体检 / 出站策略"; return 0; }
   local joined="${tags[0]}" i
-  for ((i = 1; i < cnt; i++)); do
-    joined="${joined} / ${tags[$i]}"
-  done
+  for ((i = 1; i < cnt; i++)); do joined="${joined} / ${tags[$i]}"; done
   printf '%s发现 %d 项优化建议（%s）%s' "$YELLOW" "$cnt" "$joined" "$R"
+}
+
+_sb_check_plugins_health() {
+  echo ""
+  sb_info "正在检查已安装插件运行与连通状态..."
+  local f found=0
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    found=1
+    _sb_plugin_load "$f"
+    local st="已启用"
+    declare -F plugin_status >/dev/null 2>&1 && st="$(plugin_status 2>/dev/null | head -n 1 || echo '已启用')"
+    printf '  ● %-12s : %s\n' "$PLUGIN_NAME" "$st"
+    if [[ "$PLUGIN_REG_ID" == "sub-httpd" && -s "$SBOX_DATA_DIR/sub-httpd.json" ]]; then
+      local sp tok code
+      sp="$(sb_json_get "$SBOX_DATA_DIR/sub-httpd.json" '.port' '')"
+      tok="$(sb_get '.subscription.token' '')"
+      if sb_valid_port "$sp" && [[ -n "$tok" ]]; then
+        code="$(curl -4s -o /dev/null -w '%{http_code}' --connect-timeout 2 "http://127.0.0.1:${sp}/" 2>/dev/null || echo 000)"
+        printf '      └─ 本地回环拉取测试 (127.0.0.1:%s): HTTP %s\n' "$sp" "$code"
+      fi
+    elif [[ "$PLUGIN_REG_ID" == "vwarp" && -s "$SBOX_DATA_DIR/vwarp.json" ]]; then
+      local vp tr ip loc
+      vp="$(sb_json_get "$SBOX_DATA_DIR/vwarp.json" '.port' '40000')"
+      tr="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+        curl -fsSL --socks5-hostname "127.0.0.1:${vp}" --connect-timeout 5 --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)"
+      if [[ -n "$tr" ]]; then
+        ip="$(printf '%s\n' "$tr" | awk -F= '$1=="ip"{print $2}')"
+        loc="$(printf '%s\n' "$tr" | awk -F= '$1=="loc"{print $2}')"
+        printf '      └─ 本地代理出口实测 (:%s): %s✓ 通畅 (IP=%s, 地区=%s)%s\n' "$vp" "$GREEN" "$ip" "$loc" "$R"
+      else
+        printf '      └─ 本地代理出口实测 (:%s): %s✗ 暂不可达%s\n' "$vp" "$RED" "$R"
+      fi
+    fi
+  done < <(sb_plugins_list_enabled)
+  _sb_plugin_reset
+  [[ "$found" -eq 1 ]] || sb_info "本机当前未启用任何插件。"
 }
 
 menu_diagnostics() {
   while true; do
     local adv_lines=() line tag msg
-    while IFS= read -r line; do
-      [[ -n "$line" ]] && adv_lines+=("$line")
-    done < <(_sb_collect_advice)
+    while IFS= read -r line; do [[ -n "$line" ]] && adv_lines+=("$line"); done < <(_sb_collect_advice)
 
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
@@ -590,22 +540,27 @@ menu_diagnostics() {
       done
     fi
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    printf '  [1] 本机公网 IPv4 / IPv6 送中检测\n'
-    printf '  [2] 实测当前全部本机节点连通性 (Google 204 & 出口 IP)\n'
-    printf '  [3] 设置访问外网 IP 策略 (仅V4 / 仅V6 / V4优先 / V6优先 / 默认)\n'
-    if [[ ${#adv_lines[@]} -gt 0 ]]; then
-      printf '  [4] 前往 [4] 插件管理 一键处理上述优化建议\n'
-    fi
-    printf '  [0] 返回\n'
+    sb_menu_row "1" "$CYAN" "本机体检" "检测 IPv4/IPv6 地区、送中、OpenAI 连通与防火墙状态" 12
+    sb_menu_row "2" "$CYAN" "节点实测" "并发实测本机全部节点连通性、延迟与出口 IP" 12
+    sb_menu_row "3" "$CYAN" "插件体检" "实测已启插件服务与本地端口连通性" 12
+    sb_menu_row "4" "$CYAN" "出站策略" "设置服务器访问外网 IP 策略（5 档可选）" 12
+    sb_menu_row "5" "$CYAN" "端口放行" "检查并在防火墙一键放行缺失的必须端口" 12
+    sb_menu_row "0" "$CYAN" "返回"     "" 12
     local sel=""
-    read -r -p "请选择 [回车返回]: " sel || return 0
-    sel="$(_sb_trim "$sel")"
-    case "$sel" in
+    read -r -p "请选择 [0-5，回车返回]: " sel || return 0
+    case "$(_sb_trim "$sel")" in
       1)
         echo ""
-        sb_info "正在检测本机公网 IPv4 / IPv6 出口状态..."
-        sb_check_google_region -4 "IPv4"
-        sb_check_google_region -6 "IPv6"
+        sb_info "正在检测本机 IP 质量与防火墙端口状态..."
+        sb_check_host_ip -4 "IPv4"
+        sb_check_host_ip -6 "IPv6"
+        local blk=()
+        while IFS= read -r line; do [[ -n "$line" ]] && blk+=("$line"); done < <(sb_firewall_blocked_ports)
+        if [[ ${#blk[@]} -gt 0 ]]; then
+          printf '  防火墙 : %s✗ 有 %d 个必须端口未在 %s 放行 (%s)%s\n' "$RED" "${#blk[@]}" "$(sb_firewall_type)" "${blk[*]}" "$R"
+        else
+          printf '  防火墙 : %s✓ 必须端口均已放行 (或未启拦截防火墙)%s\n' "$GREEN" "$R"
+        fi
         _sb_pause
         ;;
       2)
@@ -614,153 +569,182 @@ menu_diagnostics() {
         tmp_local="$(mktemp /tmp/.sbox-local-nodes.XXXXXX)"
         "$JQ_BIN" '[.[] | select((._extra // false) | not)]' "$SBOX_DATA_DIR/rendered-nodes.json" > "$tmp_local"
         echo ""
-        sb_info "正在并发实测本机节点..."
+        sb_info "正在并发实测本机全部节点..."
         sb_probe_nodes_json "$tmp_local" 10841 || true
         rm -f "$tmp_local"
         _sb_pause
         ;;
-      3)
-        printf '  [1] 仅 IPv4 (ipv4_only，最防 IPv6 送中)\n'
-        printf '  [2] 仅 IPv6 (ipv6_only)\n'
-        printf '  [3] IPv4 优先 (prefer_ipv4)\n'
-        printf '  [4] IPv6 优先 (prefer_ipv6)\n'
-        printf '  [5] 恢复默认 (不强制锁全局，交给系统或分流插件)\n'
+      3) _sb_check_plugins_health; _sb_pause ;;
+      4)
+        printf '  [1] 仅 IPv4 (最防送中)  [2] 仅 IPv6  [3] IPv4 优先  [4] IPv6 优先  [5] 恢复默认\n'
         local om=""
-        read -r -p "选择访问外网 IP 策略 [1-5]: " om || continue
-        om="$(_sb_trim "$om")"
-        case "$om" in
-          1) sb_set '.host.outbound_strategy = "ipv4_only" | .host.ipv4_only = true' && (sb_apply_config || true) ;;
-          2) sb_set '.host.outbound_strategy = "ipv6_only" | .host.ipv4_only = false' && (sb_apply_config || true) ;;
+        read -r -p "选择 [1-5，回车取消]: " om || continue
+        case "$(_sb_trim "$om")" in
+          1) sb_set '.host.outbound_strategy = "ipv4_only"   | .host.ipv4_only = true'  && (sb_apply_config || true) ;;
+          2) sb_set '.host.outbound_strategy = "ipv6_only"   | .host.ipv4_only = false' && (sb_apply_config || true) ;;
           3) sb_set '.host.outbound_strategy = "prefer_ipv4" | .host.ipv4_only = false' && (sb_apply_config || true) ;;
           4) sb_set '.host.outbound_strategy = "prefer_ipv6" | .host.ipv4_only = false' && (sb_apply_config || true) ;;
-          5) sb_set '.host.outbound_strategy = "default" | .host.ipv4_only = false' && (sb_apply_config || true) ;;
-          *) sb_warn "无效选择" ;;
+          5) sb_set '.host.outbound_strategy = "default"     | .host.ipv4_only = false' && (sb_apply_config || true) ;;
         esac
         ;;
-      4)
-        [[ ${#adv_lines[@]} -gt 0 ]] && (sb_plugin_manager_menu || true) || sb_warn "无效输入"
-        ;;
+      5) sb_firewall_hint 1 || true; _sb_pause ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;
     esac
   done
 }
 
-# 统一一键彻底卸载入口（菜单与 sb --uninstall 共用）
+# ==================== [6] 服务维护（精简去噪 + 新增一键恢复备份） ====================
 sb_uninstall_all() {
   echo ""
   printf '%s========================================================%s\n' "$RED" "$R"
   printf '                🗑️  一键彻底卸载 sbox-kit\n'
   printf '%s========================================================%s\n' "$RED" "$R"
-  sb_warn "此操作将停止并移除 sing-box、全部官方插件服务与程序文件、/opt/sbox-kit 与 /var/lib/sbox-kit。"
+  sb_warn "此操作将停止并移除 sing-box、全部插件服务、/opt/sbox-kit 与 /var/lib/sbox-kit。"
   local cf=""
   read -r -p "确认彻底卸载？请输入 UNINSTALL 继续（回车取消）: " cf || return 0
-  cf="$(_sb_trim "$cf")"
-  [[ "$cf" == "UNINSTALL" ]] || { sb_info "已取消卸载。"; return 0; }
+  [[ "$(_sb_trim "$cf")" == "UNINSTALL" ]] || { sb_info "已取消卸载。"; return 0; }
 
-  # 卸载前记录曾启用过的端口，用于最后提醒清理防火墙规则
   local opened_ports=""
-  if [[ -f "$SBOX_PROFILE" ]]; then
-    opened_ports="$("$JQ_BIN" -r '[.protocols | to_entries[] | select(.value.enabled==true) | "\(.key):\(.value.port)"] | join(", ")' "$SBOX_PROFILE" 2>/dev/null || true)"
-  fi
+  [[ -f "$SBOX_PROFILE" ]] && opened_ports="$("$JQ_BIN" -r '[.protocols | to_entries[] | select(.value.enabled==true) | "\(.key):\(.value.port)"] | join(", ")' "$SBOX_PROFILE" 2>/dev/null || true)"
 
-  local keep_cfg="n"
-  read -r -p "是否保留 /etc/sbox-kit 备份一份到 /root 后再删除? [y/N]: " keep_cfg || true
-  if [[ "$keep_cfg" =~ ^[Yy]$ && -d "$SBOX_ETC_DIR" ]]; then
+  local keep_cfg=""
+  read -r -p "卸载前是否备份 /etc/sbox-kit 到 /root? [y/N]: " keep_cfg || true
+  if [[ "$(_sb_trim "$keep_cfg")" =~ ^[Yy]$ && -d "$SBOX_ETC_DIR" ]]; then
     local bak="/root/sbox-kit-pre-uninstall-$(date +%Y%m%d-%H%M%S).tar.gz"
-    tar -czpf "$bak" -C / "${SBOX_ETC_DIR#/}"
-    chmod 600 "$bak"
+    tar -czpf "$bak" -C / "${SBOX_ETC_DIR#/}" && chmod 600 "$bak"
     sb_ok "已备份至: $bak"
   fi
 
-  # 1. 逐个卸载所有官方插件（含其 systemd 服务、二进制与缓存）
   local f
   shopt -s nullglob
-  for f in "$SBOX_PLUGINS_OFFICIAL"/*.sh; do
-    sb_plugin_uninstall_official "$(basename "$f" .sh)" 1 || true
-  done
+  for f in "$SBOX_PLUGINS_OFFICIAL"/*.sh; do sb_plugin_uninstall_official "$(basename "$f" .sh)" 1 || true; done
   for f in "$SBOX_PLUGINS_CUSTOM"/*.sh; do
-    _sb_plugin_load "$f"
-    declare -F plugin_uninstall >/dev/null 2>&1 && plugin_uninstall 1 || true
-    _sb_plugin_reset
+    _sb_plugin_load "$f"; declare -F plugin_uninstall >/dev/null 2>&1 && (plugin_uninstall 1 || true); _sb_plugin_reset
   done
   shopt -u nullglob
 
-  # 2. 停止并移除 sing-box 服务与核心文件
   systemctl disable --now sing-box.service 2>/dev/null || true
-  rm -f "$SBOX_SYSTEMD_DIR/sing-box.service" "$SBOX_BIN_DIR/sb" "$SBOX_BIN_DIR/sb2" "$SBOX_BIN_DIR/sbox-kit" "$SING_BOX_BIN"
+  rm -f "$SBOX_SYSTEMD_DIR/sing-box.service" "$SBOX_BIN_DIR/sb" "$SBOX_BIN_DIR/sb2" "$SBOX_BIN_DIR/sbox-kit" \
+        "$SING_BOX_BIN" /run/sbox-kit-net.cache /run/sbox-sub-httpd-temp.pid
   rm -rf "${SBOX_SYSTEMD_DIR}/sing-box.service.d" "$SBOX_CORE_DIR" "$SBOX_ETC_DIR" "$SBOX_VAR_DIR" "$SBOX_BAK_DIR" /var/cache/sbox-kit
 
-  # 3. 仅当 jq 是安装在 /usr/local/bin/jq（非系统 apt 包）时询问是否一并清除
   if [[ -f "$SBOX_BIN_DIR/jq" ]]; then
     local rm_jq=""
     read -r -p "检测到静态工具 ${SBOX_BIN_DIR}/jq，是否一并删除? [y/N]: " rm_jq || true
-    [[ "$rm_jq" =~ ^[Yy]$ ]] && rm -f "$SBOX_BIN_DIR/jq"
+    [[ "$(_sb_trim "$rm_jq")" =~ ^[Yy]$ ]] && rm -f "$SBOX_BIN_DIR/jq"
   fi
 
   systemctl daemon-reload
   echo ""
   sb_ok "sbox-kit 核心、插件、服务与数据已全部清除干净！"
-  echo ""
-  printf '%s【收尾与系统残留清理提醒】%s\n' "$YELLOW" "$R"
-  [[ -n "$opened_ports" ]] && printf '  1. 如曾在服务器防火墙或云商安全组放行过节点端口，记得回收: %s\n' "$opened_ports"
-  printf '  2. 如曾在 Caddy / Nginx 配过 /var/lib/sbox-kit/sub 订阅托管块，记得顺手移除并重载。\n'
-  printf '  3. 如安装过程或第三方插件曾通过 apt 装过额外软件，可运行 apt autoremove 清理不再需要的系统残留包。\n'
+  [[ -n "$opened_ports" ]] && sb_info "清理提醒：如曾在防火墙或安全组放行过端口，记得按需回收: ${opened_ports}"
+  sb_info "清理提醒：如需回收不再使用的系统包，可按需运行 apt autoremove。"
   exit 0
 }
 
-# ==================== [6] 服务维护 ====================
+_sb_restore_backup_menu() {
+  local baks=() f
+  shopt -s nullglob
+  for f in /root/sbox-kit-*.tar.gz; do baks+=("$f"); done
+  shopt -u nullglob
+  if [[ ${#baks[@]} -eq 0 ]]; then
+    sb_warn "未在 /root 下找到任何 sbox-kit-*.tar.gz 备份包。"
+    _sb_pause; return 0
+  fi
+  echo ""
+  printf '  %s检测到以下备份包：%s\n' "$BOLD" "$R"
+  local i=1 sz
+  for f in "${baks[@]}"; do
+    sz="$(du -h "$f" 2>/dev/null | awk '{print $1}')"
+    printf '    %s[%d]%s %s  %s(%s)%s\n' "$CYAN" "$i" "$R" "$(basename "$f")" "$DIM" "$sz" "$R"
+    i=$((i + 1))
+  done
+  local sel="" yn="" chosen=""
+  read -r -p "选择要恢复的备份编号 [1-${#baks[@]}，回车取消]: " sel || return 0
+  sel="$(_sb_trim "$sel")"
+  [[ "$sel" =~ ^[0-9]+$ && "$sel" -ge 1 && "$sel" -le "${#baks[@]}" ]] || return 0
+  chosen="${baks[$((sel - 1))]}"
+  read -r -p "确认用 $(basename "$chosen") 覆盖当前 /etc/sbox-kit 并立即恢复生效? [y/N]: " yn || return 0
+  [[ "$(_sb_trim "$yn")" =~ ^[Yy]$ ]] || return 0
+
+  if ! tar -tzf "$chosen" >/dev/null 2>&1; then
+    sb_err "备份包已损坏，取消恢复！"; return 1
+  fi
+  rm -rf "$SBOX_ETC_DIR"
+  tar -xzpf "$chosen" -C /
+  sb_ensure_dirs
+  # 恢复启用的推荐插件对应 systemd 服务
+  local pf
+  shopt -s nullglob
+  for pf in "$SBOX_PLUGINS_OFFICIAL"/*.sh; do
+    if sb_plugin_is_enabled "$(basename "$pf" .sh)" official; then
+      _sb_plugin_load "$pf"
+      declare -F plugin_enable >/dev/null 2>&1 && (plugin_enable || true)
+      _sb_plugin_reset
+    fi
+  done
+  shopt -u nullglob
+  sb_write_singbox_service
+  sb_sync_all || true
+  sb_ok "已从 $(basename "$chosen") 一键恢复全部配置与插件！"
+  _sb_pause
+}
+
 menu_maintenance() {
   while true; do
+    local is_up=0
+    systemctl is-active --quiet sing-box.service 2>/dev/null && is_up=1
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '                   🛠️  服务维护\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '  sing-box 服务 : %s\n' "$(sb_service_badge sing-box)"
+    printf '  sing-box 状态 : %s (%s)\n' "$(sb_service_badge sing-box)" "$(sb_singbox_current_ver)"
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    printf '  [1] 重启 sing-box 服务\n'
-    printf '  [2] 查看最近 40 行运行/报错日志\n'
-    printf '  [3] 检查配置文件是否正确\n'
-    printf '  [4] 打包备份 /etc/sbox-kit 到 /root\n'
-    printf '  [5] 一键彻底卸载 sbox-kit (含全部插件与清理提醒)\n'
-    printf '  [0] 返回\n'
+    sb_menu_row "1" "$CYAN" "启停重启" "重启或停止/启动 sing-box 服务" 12
+    sb_menu_row "2" "$CYAN" "备份配置" "打包保存当前全部配置、密钥与插件到 /root" 12
+    sb_menu_row "3" "$CYAN" "恢复备份" "从 /root 备份包一键还原配置并立即生效" 12
+    sb_menu_row "4" "$RED"  "彻底卸载" "一键彻底卸载 sbox-kit 及全部插件" 12
+    sb_menu_row "0" "$CYAN" "返回"     "" 12
     local sel=""
-    read -r -p "请选择 [0-5, 回车返回]: " sel || return 0
-    sel="$(_sb_trim "$sel")"
-    case "$sel" in
+    read -r -p "请选择 [0-4，回车返回]: " sel || return 0
+    case "$(_sb_trim "$sel")" in
       1)
-        systemctl restart sing-box.service && sleep 1
-        sb_ok "sing-box 状态: $(sb_service_badge sing-box)"
+        printf '  [1] 重启 sing-box   [2] %s sing-box   [0] 取消\n' "$([[ "$is_up" -eq 1 ]] && echo '停止' || echo '启动')"
+        local act=""
+        read -r -p "  选择 [0-2]: " act || continue
+        case "$(_sb_trim "$act")" in
+          1) systemctl restart sing-box.service || true; sleep 1; sb_ok "状态: $(sb_service_badge sing-box)" ;;
+          2)
+            if [[ "$is_up" -eq 1 ]]; then
+              systemctl stop sing-box.service || true; sb_warn "sing-box 已停止"
+            else
+              systemctl start sing-box.service || true; sleep 1; sb_ok "状态: $(sb_service_badge sing-box)"
+            fi
+            ;;
+        esac
         ;;
-      2) journalctl -u sing-box -n 40 --no-pager || true; _sb_pause ;;
-      3)
-        if "$SING_BOX_BIN" check -c "$SBOX_CONFIG"; then
-          sb_ok "config.json 配置检查通过"
-        fi
-        ;;
-      4)
+      2)
         local bak="/root/sbox-kit-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
-        tar -czpf "$bak" -C / etc/sbox-kit
-        chmod 600 "$bak"
-        sb_ok "已备份至: $bak (600 权限，内含密钥请妥善保管)"
+        tar -czpf "$bak" -C / "${SBOX_ETC_DIR#/}" && chmod 600 "$bak"
+        sb_ok "已备份至: $bak（随时可在 [3] 一键恢复）"
+        _sb_pause
         ;;
-      5) sb_uninstall_all ;;
+      3) _sb_restore_backup_menu ;;
+      4) sb_uninstall_all ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;
     esac
   done
 }
 
+# ==================== 顶部 VPS 信息总览与主面板 ====================
 _sb_os_short() {
   if [[ -r /etc/os-release ]]; then
-    local id="" ver=""
+    local id ver
     id="$(awk -F= '$1=="ID"{gsub(/"/,"",$2); print $2}' /etc/os-release 2>/dev/null || true)"
     ver="$(awk -F= '$1=="VERSION_ID"{gsub(/"/,"",$2); print $2}' /etc/os-release 2>/dev/null || true)"
-    case "$id" in
-      debian) echo "Debian ${ver}" ;;
-      ubuntu) echo "Ubuntu ${ver}" ;;
-      *)      echo "${id:-Linux} ${ver}" ;;
-    esac
+    case "$id" in debian) echo "Debian ${ver}" ;; ubuntu) echo "Ubuntu ${ver}" ;; *) echo "${id:-Linux} ${ver}" ;; esac
   else
     uname -s
   fi
@@ -768,13 +752,8 @@ _sb_os_short() {
 
 _sb_virt_short() {
   local v=""
-  if command -v systemd-detect-virt >/dev/null 2>&1; then
-    v="$(systemd-detect-virt 2>/dev/null || true)"
-  fi
-  case "$v" in
-    ""|none) echo "物理机" ;;
-    *)       echo "$v" ;;
-  esac
+  command -v systemd-detect-virt >/dev/null 2>&1 && v="$(systemd-detect-virt 2>/dev/null || true)"
+  [[ -z "$v" || "$v" == "none" ]] && echo "物理机" || echo "$v"
 }
 
 _sb_bbr_short() {
@@ -788,117 +767,49 @@ _sb_bbr_short() {
 _sb_hw_summary() {
   local cores mem_txt disk_txt up_txt
   cores="$(nproc 2>/dev/null || echo '?')"
-  mem_txt="$(awk '
-    /MemTotal:/     { t=$2 }
-    /MemAvailable:/ { a=$2 }
-    END {
-      if (t > 0) {
-        u = int((t - a) / 1024); tm = int(t / 1024);
-        if (tm >= 2048) printf "%.1fG/%.1fG", u/1024, tm/1024;
-        else printf "%dM/%dM", u, tm;
-      } else print "?";
-    }' /proc/meminfo 2>/dev/null || echo '?')"
+  mem_txt="$(awk '/MemTotal:/{t=$2}/MemAvailable:/{a=$2} END{if(t>0){u=int((t-a)/1024);tm=int(t/1024); if(tm>=2048) printf "%.1fG/%.1fG",u/1024,tm/1024; else printf "%dM/%dM",u,tm} else print "?"}' /proc/meminfo 2>/dev/null || echo '?')"
   disk_txt="$(df -h / 2>/dev/null | awk 'NR==2{print $3"/"$2}' || echo '?')"
-  up_txt="$(awk '{
-    s = int($1);
-    d = int(s / 86400); h = int((s % 86400) / 3600); m = int((s % 3600) / 60);
-    if (d > 0) printf "%d天%d时", d, h;
-    else if (h > 0) printf "%d时%d分", h, m;
-    else printf "%d分", m;
-  }' /proc/uptime 2>/dev/null || echo '?')"
+  up_txt="$(awk '{s=int($1);d=int(s/86400);h=int((s%86400)/3600);m=int((s%3600)/60); if(d>0) printf "%d天%d时",d,h; else if(h>0) printf "%d时%d分",h,m; else printf "%d分",m}' /proc/uptime 2>/dev/null || echo '?')"
   printf '%s核 · 内存 %s · 硬盘 %s · 运行 %s' "$cores" "$mem_txt" "$disk_txt" "$up_txt"
 }
 
-# 毫秒级读取本机网络信息（公网地区走 24 小时本地缓存，绝不拖慢主面板秒开）
 _sb_net_summary() {
-  local cache="/run/sbox-kit-net.cache"
-  local now mtime age=999999
+  local cache="/run/sbox-kit-net.cache" now mtime age=999999 v4="" v6="" loc=""
   now="$(date +%s)"
-  local v4="" v6="" loc=""
-
-  if [[ -r "$cache" ]]; then
-    mtime="$(stat -c %Y "$cache" 2>/dev/null || echo 0)"
-    age=$((now - mtime))
-  fi
-
+  [[ -r "$cache" ]] && { mtime="$(stat -c %Y "$cache" 2>/dev/null || echo 0)"; age=$((now - mtime)); }
   if [[ "$age" -lt 86400 && -r "$cache" ]]; then
     IFS='|' read -r v4 v6 loc < "$cache" || true
   else
-    v4="$(sb_get '.host.v4_addr' '')"
-    v6="$(sb_get '.host.v6_addr' '')"
-    [[ -n "$v4" ]] || v4="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)"
-    if [[ -z "$v4" || "$v4" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; then
-      v4="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
-        curl -4fsSL --connect-timeout 2 --max-time 3 https://api.ipify.org 2>/dev/null || true)"
-    fi
-    [[ -n "$v6" ]] || v6="$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)"
-    if [[ "$v6" =~ ^(fe80:|fc|fd) ]]; then
-      v6=""
-    fi
-    # 极速单次拉取 Cloudflare trace 拿 VPS 所在国家/地区码（2 秒硬超时）
-    local tr=""
+    v4="$(sb_get '.host.v4_addr' '')"; [[ -n "$v4" ]] || v4="$(sb_detect_ip4)"
+    v6="$(sb_get '.host.v6_addr' '')"; [[ -n "$v6" ]] || v6="$(sb_detect_ip6)"
+    local tr
     tr="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
       curl -fsSL --connect-timeout 2 --max-time 2 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)"
     loc="$(printf '%s\n' "$tr" | awk -F= '$1=="loc"{print $2}' || true)"
     v4="${v4//[$'\r\n ']}"; v6="${v6//[$'\r\n ']}"; loc="${loc//[$'\r\n ']}"
-    if [[ -w /run ]]; then
-      printf '%s|%s|%s\n' "$v4" "$v6" "$loc" > "$cache" 2>/dev/null || true
-      chmod 600 "$cache" 2>/dev/null || true
-    fi
+    [[ -w /run ]] && { printf '%s|%s|%s\n' "$v4" "$v6" "$loc" > "$cache" 2>/dev/null || true; chmod 600 "$cache" 2>/dev/null || true; }
   fi
-
-  local nat_suf=""
+  local nat_suf="" loc_suf="" v4_disp="无" v6_disp="无"
   [[ "$(sb_get '.host.is_nat' 'false')" == "true" ]] && nat_suf=" (NAT)"
-  local loc_suf=""
   [[ -n "$loc" ]] && loc_suf=" (${loc})"
-  local v4_disp="无" v6_disp="无"
-  if [[ -n "$v4" ]]; then
-    v4_disp="${v4}${loc_suf}${nat_suf}"
-    loc_suf=""
-  fi
-  if [[ -n "$v6" ]]; then
-    v6_disp="${v6}${loc_suf}"
-  fi
+  [[ -n "$v4" ]] && { v4_disp="${v4}${loc_suf}${nat_suf}"; loc_suf=""; }
+  [[ -n "$v6" ]] && v6_disp="${v6}${loc_suf}"
   printf 'IPv4 %s  |  IPv6 %s' "$v4_disp" "$v6_disp"
-}
-
-_sb_node_stack_short() {
-  local ns
-  ns="$(sb_get '.host.node_stack' '')"
-  if [[ -z "$ns" ]]; then
-    [[ "$(sb_get '.host.dual_stack' 'true')" == "true" ]] && ns="dual" || ns="v4_only"
-  fi
-  case "$ns" in
-    v6_only) echo "仅 IPv6" ;;
-    v4_only) echo "仅 IPv4" ;;
-    *)       echo "双栈" ;;
-  esac
 }
 
 _sb_plugins_summary_line() {
   local names=() f
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
-    _sb_plugin_load "$f"
-    names+=("$PLUGIN_NAME")
+    _sb_plugin_load "$f"; names+=("$PLUGIN_NAME")
   done < <(sb_plugins_list_enabled)
   _sb_plugin_reset
-
   local cnt=${#names[@]}
-  if [[ "$cnt" -eq 0 ]]; then
-    echo "按需安装推荐插件 / 新增·管理自定义插件"
-    return 0
-  fi
+  [[ "$cnt" -eq 0 ]] && { echo "按需安装推荐插件 / 管理自定义插件"; return 0; }
   local preview="${names[0]}" i max_show=3
   [[ "$cnt" -lt "$max_show" ]] && max_show="$cnt"
-  for ((i = 1; i < max_show; i++)); do
-    preview="${preview} / ${names[$i]}"
-  done
-  if [[ "$cnt" -gt 3 ]]; then
-    printf '已启 %d 个 · %s 等' "$cnt" "$preview"
-  else
-    printf '已启 %d 个 · %s' "$cnt" "$preview"
-  fi
+  for ((i = 1; i < max_show; i++)); do preview="${preview} / ${names[$i]}"; done
+  [[ "$cnt" -gt 3 ]] && printf '已启 %d 个 · %s 等' "$cnt" "$preview" || printf '已启 %d 个 · %s' "$cnt" "$preview"
 }
 
 _sb_print_main_sub_block() {
@@ -907,7 +818,6 @@ _sb_print_main_sub_block() {
   pub_url="$(sb_get '.subscription.public_url' '')"
   tok="$(sb_get '.subscription.token' '')"
   hosting="$(sb_get '.subscription.hosting' 'none')"
-
   if [[ -n "$pub_url" && -n "$tok" && "$hosting" != "none" ]]; then
     local lines=()
     [[ -f "$sub_dir/clmi.yaml" ]] && lines+=("Clash     : ${pub_url%/}/${tok}/clmi.yaml")
@@ -916,53 +826,43 @@ _sb_print_main_sub_block() {
     if [[ ${#lines[@]} -gt 0 ]]; then
       echo ""
       printf '  %s【订阅链接】%s\n' "$BOLD" "$R"
-      local l
-      for l in "${lines[@]}"; do
-        printf '  %s\n' "$l"
-      done
+      local l; for l in "${lines[@]}"; do printf '  %s\n' "$l"; done
     fi
   elif [[ -f "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh" ]] && sb_plugin_is_enabled sub-httpd official; then
     echo ""
     printf '  %s【订阅链接】%s\n' "$BOLD" "$R"
-    printf '  %s临时直链未开启（进 [4] 插件管理或按 [s] 临时开启 5 分钟）%s\n' "$DIM" "$R"
+    printf '  %s临时直链未开启（进 [4] 插件管理或盲敲 [s] 临时开启 5 分钟）%s\n' "$DIM" "$R"
   fi
 }
 
-# ==================== 主面板循环 ====================
 run_main_menu() {
   while true; do
-    local os_label arch_label virt_label bbr_label sb_ver
-    os_label="$(_sb_os_short)"
-    arch_label="$(sb_arch 2>/dev/null || uname -m)"
-    virt_label="$(_sb_virt_short)"
-    bbr_label="$(_sb_bbr_short)"
-    sb_ver="$(sb_singbox_current_ver)"
-
-    # 后台仍收集已启插件快捷键（主面板不平铺插件列表，保持固定高度；老手仍可盲敲字母一步直达）
-    local plugin_entries=() line
-    while IFS= read -r line; do
-      [[ -n "$line" ]] && plugin_entries+=("$line")
-    done < <(sb_plugins_menu_entries)
+    local plugin_entries=() blocked_ports=() line
+    while IFS= read -r line; do [[ -n "$line" ]] && plugin_entries+=("$line"); done < <(sb_plugins_menu_entries)
+    while IFS= read -r line; do [[ -n "$line" ]] && blocked_ports+=("$line"); done < <(sb_firewall_blocked_ports)
 
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '                 🚀 sbox-kit 控制面板\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '  系统环境   : %s · %s · %s · %s\n' "$os_label" "$arch_label" "$virt_label" "$bbr_label"
+    printf '  系统环境   : %s · %s · %s · %s\n' "$(_sb_os_short)" "$(sb_arch 2>/dev/null || uname -m)" "$(_sb_virt_short)" "$(_sb_bbr_short)"
     printf '  硬件资源   : %s\n' "$(_sb_hw_summary)"
     printf '  本机网络   : %s\n' "$(_sb_net_summary)"
-    printf '  核心状态   : sing-box %s %s  %s(节点: %s)%s\n' "$sb_ver" "$(sb_service_badge sing-box)" "$DIM" "$(_sb_node_stack_short)" "$R"
+    printf '  核心状态   : sing-box %s %s  %s(节点: %s)%s\n' "$(sb_singbox_current_ver)" "$(sb_service_badge sing-box)" "$DIM" "$(_sb_node_stack_short)" "$R"
     printf '  已启协议   : %s\n' "$(_sb_enabled_protos_text)"
+    if [[ ${#blocked_ports[@]} -gt 0 ]]; then
+      printf '  %s⚠ 端口拦截 : 有 %d 个必须端口未在 %s 放行（节点/订阅可能连不上，进 [5]->[5] 放行）%s\n' "$RED" "${#blocked_ports[@]}" "$(sb_firewall_type)" "$R"
+    fi
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    _sb_menu_row "1" "$CYAN" "节点订阅" "看链接与订阅 / 扫码 / 刷新 / 格式与托管" 1
-    _sb_menu_row "2" "$CYAN" "协议参数" "增删 5 协议 / 改端口(NAT) / UUID·SNI / 证书" 1
-    _sb_menu_row "3" "$CYAN" "内核升级" "检查并安全升级 (失败自动还原旧版)" 1
-    _sb_menu_row "4" "$CYAN" "插件管理" "$(_sb_plugins_summary_line)" 1
-    _sb_menu_row "5" "$CYAN" "体检优化" "$(_sb_advice_summary_line)" 1
-    _sb_menu_row "6" "$CYAN" "服务维护" "重启服务 / 看报错日志 / 备份配置 / 彻底卸载" 1
+    sb_menu_row "1" "$CYAN" "节点订阅" "查看节点 / 二维码 / 订阅方式 / V4·V6·双栈" 12
+    sb_menu_row "2" "$CYAN" "协议参数" "开关协议 / 改端口(NAT) / SNI / UUID / 证书" 12
+    sb_menu_row "3" "$CYAN" "升级管理" "升级 sing-box / 本脚本 / 插件内核" 12
+    sb_menu_row "4" "$CYAN" "插件管理" "$(_sb_plugins_summary_line)" 12
+    sb_menu_row "5" "$CYAN" "体检优化" "$(_sb_advice_summary_line)" 12
+    sb_menu_row "6" "$CYAN" "服务维护" "启停重启 / 备份与一键恢复 / 彻底卸载" 12
     _sb_print_main_sub_block
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    _sb_menu_row "0" "$CYAN" "退出" "" 1
+    sb_menu_row "0" "$CYAN" "退出" "" 12
     printf '%s========================================================%s\n' "$CYAN" "$R"
 
     local sel=""
@@ -977,13 +877,11 @@ run_main_menu() {
       5) menu_diagnostics || true ;;
       6) menu_maintenance || true ;;
       *)
-        local matched=0 entry k id nm st f
+        local matched=0 entry k id nm f
         for entry in "${plugin_entries[@]}"; do
-          IFS='|' read -r k id nm st f <<< "$entry"
+          IFS='|' read -r k id nm f <<< "$entry"
           if [[ "$sel" == "$k" ]]; then
-            matched=1
-            sb_plugin_run_menu_by_file "$f" || true
-            break
+            matched=1; sb_plugin_run_menu_by_file "$f" || true; break
           fi
         done
         [[ "$matched" -eq 1 ]] || sb_warn "无效选项: $sel"
@@ -992,49 +890,36 @@ run_main_menu() {
   done
 }
 
-# ==================== CLI 命令行直达分发 ====================
+# ==================== CLI 命令行直达 ====================
 main() {
   sb_require_root
   local cmd="${1:-}"
   case "$cmd" in
-    --sync)
-      sb_sync_all 0
-      ;;
-    --quiet-sync)
-      sb_sync_all 1
-      ;;
-    --update)
-      sb_upgrade_menu
-      ;;
-    --uninstall)
-      sb_uninstall_all
-      ;;
+    --sync)       sb_sync_all 0 ;;
+    --quiet-sync) sb_sync_all 1 ;;
+    --update)     sb_upgrade_menu ;;
+    --uninstall)  sb_uninstall_all ;;
     --argo-ip)
       shift
-      local pf
-      pf="$(sb_plugin_find_by_id argo)" || { sb_err "未安装 Argo 插件"; exit 1; }
+      local pf; pf="$(sb_plugin_find_by_id argo)" || { sb_err "未安装 Argo 插件"; exit 1; }
       sb_plugin_run_menu_by_file "$pf" --set-ip "${1:-}"
       ;;
     --plugin)
       shift
-      local pid="${1:-}"
-      shift || true
-      local pf
-      pf="$(sb_plugin_find_by_id "$pid")" || { sb_err "未找到插件: $pid"; exit 1; }
+      local pid="${1:-}"; shift || true
+      local pf; pf="$(sb_plugin_find_by_id "$pid")" || { sb_err "未找到插件: $pid"; exit 1; }
       sb_plugin_run_menu_by_file "$pf" "$@"
       ;;
-    --version|-v)
-      echo "sbox-kit v${SBOX_VERSION} (sing-box $(sb_singbox_current_ver))"
-      ;;
+    --version|-v) echo "sbox-kit v${SBOX_VERSION} (sing-box $(sb_singbox_current_ver))" ;;
     --help|-h)
       cat <<'EOF'
 用法: sb [选项]
-  (无参数)                打开 sbox-kit 交互控制面板
-  --sync                  重新渲染 config.json 与订阅并按需平滑重启
-  --update                一键检查并安全回滚升级内核与插件
-  --uninstall             一键彻底卸载 sbox-kit 及全部已装插件
-  --argo-ip <IP|域名>     一行更换本机 Argo 优选地址并自动刷新订阅
-  --plugin <id> [参数...] 直达指定插件菜单或快捷参数
+  (无参数)                打开 sbox-kit 控制面板
+  --sync                  重新渲染配置与订阅并按需平滑重启
+  --update                进入升级管理（sing-box / 脚本 / 插件）
+  --uninstall             一键彻底卸载 sbox-kit 及全部插件
+  --argo-ip <IP|域名>     一行更换本机 Argo 优选地址并刷新订阅
+  --plugin <id> [参数...] 直达指定插件
   --version               显示版本信息
 EOF
       ;;
@@ -1042,10 +927,7 @@ EOF
       [[ -f "$SBOX_PROFILE" ]] || { sb_err "尚未初始化 $SBOX_PROFILE，请先运行 install.sh"; exit 1; }
       run_main_menu
       ;;
-    *)
-      sb_err "未知参数: $cmd（使用 sb --help 查看帮助）"
-      exit 1
-      ;;
+    *) sb_err "未知参数: $cmd（使用 sb --help 查看帮助）"; exit 1 ;;
   esac
 }
 

@@ -63,8 +63,10 @@ plugin_patch_config() {
 
 - **路径常量**：`$SBOX_ETC_DIR`、`$SBOX_PROFILE`、`$SBOX_CONFIG`、`$SBOX_DATA_DIR`、`$SBOX_BIN_DIR`、`$SBOX_SUB_PUBLIC_DIR`、`$SBOX_BAK_DIR`
 - **配置读写**：
-  - `sb_get '<jq路径>' [默认值]`：安全读取 `profile.json`
-  - `sb_set [--arg 键 值 ...] '<jq修改表达式>'`：原子修改并校验 `profile.json`（推荐对用户输入使用 `--arg` 防注入）
+  - `sb_get '<jq路径>' [默认值]` / `sb_set [--arg 键 值 ...] '<jq表达式>'`：安全读写 `profile.json`
+  - `sb_json_get <文件> '<jq路径>' [默认值]` / `sb_json_set <文件> [--arg ...] '<jq表达式>'`：任意插件 JSON 文件原子读写
+- **单层界面底座**：
+  - `sb_plugin_header [状态行]`、`sb_menu_row <键> <色> <标题> [说明]`、`sb_plugin_footer_render`、`sb_plugin_footer_handle <按键>`：一键拥有统一风格的插件单层设置页（自带启停/编辑/卸载底栏）
 - **安全下载与写入**：
   - `sb_download <URL> <目标路径>`：内置 `curl -fsSL` 防 404/503 错误网页覆写
   - `sb_atomic_write <临时文件> <目标文件> [权限]`：原子替换并设置权限

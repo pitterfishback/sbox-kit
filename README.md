@@ -28,10 +28,10 @@ bash ./install.sh --offline-src /path/to/sbox-kit
 
 | 命令 | 说明 |
 | :--- | :--- |
-| `sb` | 打开控制面板（固定核心 `[1]~[6]` + 已启插件快捷字母） |
+| `sb` | 打开控制面板（固定 6 项核心菜单 + 面板盲敲插件字母快捷键） |
 | `sb --sync` | 立即按 `profile.json` 与已启插件重新渲染配置与订阅 |
 | `sb --argo-ip <IP\|域名>` | 一行更换本机 Argo 优选地址并自动刷新订阅 |
-| `sb --update` | 一键检查并带回滚升级 `sing-box` 与已启插件内核 |
+| `sb --update` | 一键串行检查并安全升级 `sing-box`、本脚本与已启插件内核 |
 | `sb --uninstall` | 一键彻底卸载 `sbox-kit` 及全部已装插件（含系统残留包清理提醒） |
 
 ---

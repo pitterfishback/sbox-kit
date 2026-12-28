@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# official-plugins/sub-httpd.sh - 内置轻量订阅直链服务（busybox httpd，支持常驻与临时阅后即焚）
+# official-plugins/sub-httpd.sh - 内置轻量订阅直链服务（busybox httpd，支持常驻与 5 分钟临时）
 PLUGIN_API="1"
 PLUGIN_ID="sub-httpd"
 PLUGIN_NAME="订阅直链"
-PLUGIN_DESC="无域名/无反代时提供整份订阅链接与二维码（支持常驻端口自动提示放行，或 5 分钟临时直链用完自动关停）。"
+PLUGIN_DESC="无域名/无反代时提供整份订阅链接与二维码（常驻端口自动提示放行，或 5 分钟临时阅后即焚）。"
 PLUGIN_KEY="s"
 
 SH_META="${SBOX_DATA_DIR}/sub-httpd.json"
@@ -20,107 +20,65 @@ _sh_busybox_bin() {
 }
 
 _sh_ensure_busybox() {
-  if _sh_busybox_bin >/dev/null 2>&1; then
-    return 0
-  fi
-  sb_info "正在安装极轻量工具 busybox（提供微型静态 HTTP，内存占用 <2MB）..."
-  apt-get update -qq && apt-get install -y -qq busybox >/dev/null 2>&1 || apt-get install -y -qq busybox-static >/dev/null 2>&1 || true
-  if _sh_busybox_bin >/dev/null 2>&1; then
-    sb_ok "busybox 就绪"
-    return 0
-  fi
-  sb_err "未找到支持 httpd 的 busybox，无法启动订阅直链服务。"
+  _sh_busybox_bin >/dev/null 2>&1 && return 0
+  sb_info "正在安装极轻量工具 busybox（提供微型静态 HTTP，内存 <2MB）..."
+  apt-get update -qq >/dev/null 2>&1 || true
+  apt-get install -y -qq busybox >/dev/null 2>&1 || apt-get install -y -qq busybox-static >/dev/null 2>&1 || true
+  _sh_busybox_bin >/dev/null 2>&1 && { sb_ok "busybox 就绪"; return 0; }
+  sb_err "未找到支持 httpd 的 busybox。"
   return 1
-}
-
-_sh_pick_free_port() {
-  local used=() p
-  for p in vless hy2 tuic5 anytls vmess; do
-    used+=("$(sb_get ".protocols.${p}.port" '')")
-  done
-  sb_rand_port "${used[@]}"
 }
 
 _sh_ensure_meta() {
   if [[ ! -f "$SH_META" ]]; then
-    local p tmp
-    p="$(_sh_pick_free_port)"
+    local used=() p tmp
+    for p in vless hy2 tuic5 anytls vmess; do used+=("$(sb_get ".protocols.${p}.port" '')"); done
+    p="$(sb_rand_port "${used[@]}")"
     tmp="$(mktemp "$SBOX_DATA_DIR/.sub-httpd.XXXXXX")"
     "$JQ_BIN" -n --argjson port "$p" '{mode:"daemon", port:$port, public_host:"", temp_mins:5}' > "$tmp"
     sb_atomic_write "$tmp" "$SH_META" 600
   fi
 }
 
-_sh_get() {
-  _sh_ensure_meta
-  "$JQ_BIN" -r "($1) // empty" "$SH_META" 2>/dev/null || printf '%s' "${2:-}"
-}
-
-_sh_set() {
-  _sh_ensure_meta
-  local tmp
-  tmp="$(mktemp "$SBOX_DATA_DIR/.sub-httpd.XXXXXX")"
-  if "$JQ_BIN" "$@" "$SH_META" > "$tmp" && "$JQ_BIN" empty "$tmp" 2>/dev/null; then
-    sb_atomic_write "$tmp" "$SH_META" 600
-  else
-    rm -f "$tmp"
-    sb_err "更新 sub-httpd.json 失败"
-    return 1
-  fi
-}
-
-_sh_format_host_for_url() {
-  local h="$1"
-  if [[ "$h" == *:* && "$h" != \[*\] ]]; then
-    printf '[%s]' "$h"
-  else
-    printf '%s' "$h"
-  fi
-}
+_sh_get() { _sh_ensure_meta; sb_json_get "$SH_META" "$1" "${2:-}"; }
+_sh_set() { _sh_ensure_meta; sb_json_set "$SH_META" "$@"; }
 
 _sh_effective_host() {
   local h
   h="$(_sh_get '.public_host')"
-  if [[ -z "$h" ]]; then
-    h="$(sb_get '.host.domain' '')"
-  fi
-  if [[ -z "$h" ]]; then
-    h="$(sb_get '.host.v4_addr' '')"
-  fi
-  if [[ -z "$h" ]]; then
-    h="$(sb_detect_ip4)"
-  fi
-  if [[ -z "$h" ]]; then
-    h="$(sb_get '.host.v6_addr' '')"
-    [[ -n "$h" ]] || h="$(sb_detect_ip6)"
-  fi
+  [[ -n "$h" ]] || h="$(sb_get '.host.domain' '')"
+  [[ -n "$h" ]] || h="$(sb_get '.host.v4_addr' '')"
+  [[ -n "$h" ]] || h="$(sb_detect_ip4)"
+  [[ -n "$h" ]] || h="$(sb_get '.host.v6_addr' '')"
+  [[ -n "$h" ]] || h="$(sb_detect_ip6)"
   printf '%s' "$h"
+}
+
+_sh_url_base() {
+  local host port
+  host="$(_sh_effective_host)"
+  port="$(_sh_get '.port' '38888')"
+  [[ "$host" == *:* && "$host" != \[*\] ]] && host="[${host}]"
+  printf 'http://%s:%s' "${host:-<你的服务器IP>}" "$port"
 }
 
 _sh_ensure_index_guards() {
   sb_ensure_dirs
-  # 放空 index.html 防止目录浏览泄露 Token 与文件名
-  : > "$SBOX_SUB_PUBLIC_DIR/index.html"
-  chmod 644 "$SBOX_SUB_PUBLIC_DIR/index.html"
+  : > "$SBOX_SUB_PUBLIC_DIR/index.html"; chmod 644 "$SBOX_SUB_PUBLIC_DIR/index.html"
   local sdir
   sdir="$(sb_sub_dir_current 2>/dev/null || true)"
-  if [[ -n "$sdir" && -d "$sdir" ]]; then
-    : > "$sdir/index.html"
-    chmod 644 "$sdir/index.html"
-  fi
+  [[ -n "$sdir" && -d "$sdir" ]] && { : > "$sdir/index.html"; chmod 644 "$sdir/index.html"; }
 }
 
 _sh_sync_profile_url() {
-  local mode port host url cur_hosting
+  local mode cur_hosting
   mode="$(_sh_get '.mode' 'daemon')"
-  port="$(_sh_get '.port' '38888')"
   cur_hosting="$(sb_get '.subscription.hosting' 'none')"
-
   if [[ "$mode" == "daemon" ]]; then
+    local host
     host="$(_sh_effective_host)"
     if [[ -n "$host" ]]; then
-      url="http://$(_sh_format_host_for_url "$host"):${port}"
-      sb_set --arg u "$url" '.subscription.hosting = "builtin" | .subscription.public_url = $u'
+      sb_set --arg u "$(_sh_url_base)" '.subscription.hosting = "builtin" | .subscription.public_url = $u'
     else
       sb_set '.subscription.hosting = "builtin"'
     fi
@@ -133,9 +91,7 @@ _sh_stop_temp() {
   if [[ -f "$SH_TEMP_PID" ]]; then
     local tpid
     tpid="$(cat "$SH_TEMP_PID" 2>/dev/null || true)"
-    if [[ -n "$tpid" ]] && kill -0 "$tpid" 2>/dev/null; then
-      kill "$tpid" 2>/dev/null || true
-    fi
+    [[ -n "$tpid" ]] && kill -0 "$tpid" 2>/dev/null && kill "$tpid" 2>/dev/null || true
     rm -f "$SH_TEMP_PID"
   fi
 }
@@ -151,13 +107,8 @@ _sh_write_service() {
   local bb port bind_addr unit tmp
   bb="$(_sh_busybox_bin)" || return 1
   port="$(_sh_get '.port' '38888')"
-  if [[ -r /proc/net/if_inet6 ]]; then
-    bind_addr="[::]:${port}"
-  else
-    bind_addr="0.0.0.0:${port}"
-  fi
+  [[ -r /proc/net/if_inet6 ]] && bind_addr="[::]:${port}" || bind_addr="0.0.0.0:${port}"
   _sh_ensure_index_guards
-
   unit="${SBOX_SYSTEMD_DIR}/${SH_SVC}.service"
   tmp="$(mktemp /tmp/.sh-unit.XXXXXX)"
   cat > "$tmp" <<EOF
@@ -186,131 +137,84 @@ EOF
 }
 
 _sh_start_temp() {
-  local bb port mins bind_addr host url tok sdir
+  local bb port mins bind_addr secs tpid
   bb="$(_sh_busybox_bin)" || { _sh_ensure_busybox && bb="$(_sh_busybox_bin)"; } || return 1
   port="$(_sh_get '.port' '38888')"
   mins="$(_sh_get '.temp_mins' '5')"
   [[ "$mins" =~ ^[0-9]+$ && "$mins" -ge 1 ]] || mins=5
-  if [[ -r /proc/net/if_inet6 ]]; then
-    bind_addr="[::]:${port}"
-  else
-    bind_addr="0.0.0.0:${port}"
-  fi
-  _sh_stop_temp
-  _sh_ensure_index_guards
-  sb_render_subscriptions || true
-
-  local secs=$((mins * 60))
+  [[ -r /proc/net/if_inet6 ]] && bind_addr="[::]:${port}" || bind_addr="0.0.0.0:${port}"
+  _sh_stop_temp; _sh_ensure_index_guards; sb_render_subscriptions || true
+  secs=$((mins * 60))
   nohup timeout "$secs" "$bb" httpd -f -p "$bind_addr" -h "$SBOX_SUB_PUBLIC_DIR" -u nobody:nogroup >/dev/null 2>&1 &
-  local tpid=$!
-  echo "$tpid" > "$SH_TEMP_PID"
-  chmod 600 "$SH_TEMP_PID"
+  tpid=$!; echo "$tpid" > "$SH_TEMP_PID"; chmod 600 "$SH_TEMP_PID"
   sleep 0.5
   if ! kill -0 "$tpid" 2>/dev/null; then
-    rm -f "$SH_TEMP_PID"
-    sb_err "临时订阅直链启动失败（端口 ${port} 可能被占用）"
-    return 1
+    rm -f "$SH_TEMP_PID"; sb_err "临时直链启动失败（端口 ${port} 可能被占用）"; return 1
   fi
-
-  host="$(_sh_effective_host)"
-  url="http://$(_sh_format_host_for_url "${host:-<你的服务器IP>}"):${port}"
-  tok="$(sb_get '.subscription.token' '')"
-  sdir="$(sb_sub_dir_current 2>/dev/null || true)"
-  sb_ok "临时订阅直链已开启（将在 ${mins} 分钟后自动关闭并释放端口 ${port}）"
-  [[ -f "$sdir/clmi.yaml" ]] && printf '  Clash 订阅   : %s/%s/clmi.yaml\n' "$url" "$tok"
-  [[ -f "$sdir/sub.txt" ]]   && printf '  通用链接订阅 : %s/%s/sub.txt\n' "$url" "$tok"
-  [[ -f "$sdir/sbox.json" ]] && printf '  sing-box 原生: %s/%s/sbox.json\n' "$url" "$tok"
+  sb_ok "临时订阅直链已开启（${mins} 分钟后自动关闭，端口 ${port}）"
+  _sh_print_urls
   sb_firewall_hint 1 || true
 }
 
 _sh_print_urls() {
-  local mode port host url tok sdir
-  mode="$(_sh_get '.mode' 'daemon')"
-  port="$(_sh_get '.port' '38888')"
-  host="$(_sh_effective_host)"
-  url="http://$(_sh_format_host_for_url "${host:-<你的服务器IP>}"):${port}"
+  local url tok sdir
+  url="$(_sh_url_base)"
   tok="$(sb_get '.subscription.token' '')"
   sdir="$(sb_sub_dir_current 2>/dev/null || true)"
-  if [[ -z "$tok" || -z "$sdir" ]]; then
-    sb_warn "尚未生成订阅文件，正在自动刷新..."
-    sb_render_subscriptions || return 1
-    tok="$(sb_get '.subscription.token' '')"
-    sdir="$(sb_sub_dir_current 2>/dev/null || true)"
-  fi
+  [[ -n "$tok" && -n "$sdir" ]] || { sb_render_subscriptions || return 1; tok="$(sb_get '.subscription.token' '')"; sdir="$(sb_sub_dir_current)"; }
   echo ""
-  if [[ -f "$sdir/clmi.yaml" ]]; then
-    printf '  Clash 订阅   : %s/%s/clmi.yaml\n' "$url" "$tok"
-  fi
-  if [[ -f "$sdir/sub.txt" ]]; then
-    printf '  通用链接订阅 : %s/%s/sub.txt\n' "$url" "$tok"
-  fi
-  if [[ -f "$sdir/sbox.json" ]]; then
-    printf '  sing-box 原生: %s/%s/sbox.json\n' "$url" "$tok"
-  fi
-  if [[ "$mode" == "temp" ]] && ! _sh_temp_running; then
-    sb_warn "当前为临时直链模式且尚未启动，请先选 [2] 开启 5 分钟临时直链后再用手机拉取。"
+  [[ -f "$sdir/clmi.yaml" ]] && printf '  Clash 订阅   : %s/%s/clmi.yaml\n' "$url" "$tok"
+  [[ -f "$sdir/sub.txt" ]]   && printf '  通用链接订阅 : %s/%s/sub.txt\n' "$url" "$tok"
+  [[ -f "$sdir/sbox.json" ]] && printf '  sing-box 原生: %s/%s/sbox.json\n' "$url" "$tok"
+  if [[ "$(_sh_get '.mode' 'daemon')" == "temp" ]] && ! _sh_temp_running; then
+    sb_warn "当前为临时模式且未启动，请先选 [2] 开启 5 分钟临时直链。"
   fi
 }
 
 plugin_status() {
   _sh_ensure_meta
   local mode port
-  mode="$(_sh_get '.mode' 'daemon')"
-  port="$(_sh_get '.port' '38888')"
+  mode="$(_sh_get '.mode' 'daemon')"; port="$(_sh_get '.port' '38888')"
   if [[ "$mode" == "daemon" ]]; then
     printf '常驻 :%s %s\n' "$port" "$(sb_service_badge "$SH_SVC")"
   elif _sh_temp_running; then
     printf '%s临时运行中 :%s%s\n' "$GREEN" "$port" "$R"
   else
-    printf '临时模式 (平时0端口)\n'
+    printf '临时模式 (0 端口)\n'
   fi
 }
 
-plugin_patch_sub() {
-  # 每次刷新订阅时顺手保证防目录浏览空文件到位
-  _sh_ensure_index_guards
-}
+plugin_patch_sub() { _sh_ensure_index_guards; }
 
 plugin_install() {
   _sh_ensure_busybox || return 1
   _sh_ensure_meta
-  local cur_hosting
-  cur_hosting="$(sb_get '.subscription.hosting' 'none')"
-  if [[ "$cur_hosting" == "static_dir" ]]; then
-    sb_warn "检测到当前已配置由 Caddy/Nginx 静态托管订阅，启用订阅直链会改为内置直链托管。"
-  fi
-
   local m="1" port def_p
   def_p="$(_sh_get '.port' '38888')"
   if [[ -t 0 ]]; then
     echo ""
     printf '  请选择订阅直链模式：\n'
-    printf '    %s[1]%s 常驻直链    随时可用，客户端可自动定时更新订阅（推荐）\n' "$CYAN" "$R"
-    printf '    %s[2]%s 临时直链    平时 0 进程 0 端口，需要导入时进 [s] 临时开 5 分钟\n' "$CYAN" "$R"
+    sb_menu_row "1" "$CYAN" "常驻直链" "随时可用，客户端可自动更新订阅（默认）" 12
+    sb_menu_row "2" "$CYAN" "临时直链" "平时 0 进程 0 端口，需要导入时临时开 5 分钟" 12
     read -r -p "  请选择 [1-2，回车默认 1]: " m || m="1"
     m="$(_sb_trim "${m:-1}")"
     read -r -p "  订阅直链监听端口 [回车用随机 ${def_p}]: " port || port=""
     port="$(_sb_trim "$port")"
     if [[ -n "$port" ]]; then
-      if sb_valid_port "$port"; then
-        _sh_set --argjson p "$port" '.port = $p'
-      else
-        sb_warn "端口无效，已使用随机端口 ${def_p}"
-      fi
+      sb_valid_port "$port" && _sh_set --argjson p "$port" '.port = $p' || sb_warn "端口无效，已使用随机 ${def_p}"
     fi
   fi
-
   if [[ "$m" == "2" ]]; then
     _sh_set '.mode = "temp"'
     systemctl disable --now "${SH_SVC}.service" 2>/dev/null || true
     _sh_sync_profile_url
-    sb_ok "订阅直链已设为【临时模式】（平时 0 端口，需要导入时在主菜单按 [s] 临时开启）"
+    sb_ok "订阅直链已设为【临时模式】（平时 0 端口）"
   else
     _sh_set '.mode = "daemon"'
     _sh_write_service
     systemctl restart "${SH_SVC}.service" || true
     _sh_sync_profile_url
-    sb_ok "常驻订阅直链已启动（端口 $(_sh_get '.port')，将在防火墙提示中一并列出放行）"
+    sb_ok "常驻订阅直链已启动（端口 $(_sh_get '.port')）"
   fi
 }
 
@@ -327,138 +231,107 @@ plugin_enable() {
 plugin_disable() {
   _sh_stop_temp
   systemctl disable --now "${SH_SVC}.service" 2>/dev/null || true
-  if [[ "$(sb_get '.subscription.hosting' 'none')" == "builtin" ]]; then
-    sb_set '.subscription.hosting = "none" | .subscription.public_url = ""'
-  fi
+  [[ "$(sb_get '.subscription.hosting' 'none')" == "builtin" ]] && sb_set '.subscription.hosting = "none" | .subscription.public_url = ""'
   sb_info "已停止订阅直链服务"
 }
 
 plugin_uninstall() {
-  local force="${1:-0}"
-  local cur_p=""
+  local force="${1:-0}" cur_p=""
   [[ -f "$SH_META" ]] && cur_p="$(_sh_get '.port' '')"
   _sh_stop_temp
   systemctl disable --now "${SH_SVC}.service" 2>/dev/null || true
   rm -f "${SBOX_SYSTEMD_DIR}/${SH_SVC}.service" "$SH_META" "$SBOX_SUB_PUBLIC_DIR/index.html"
   systemctl daemon-reload
-  if [[ "$(sb_get '.subscription.hosting' 'none')" == "builtin" ]]; then
-    sb_set '.subscription.hosting = "none" | .subscription.public_url = ""'
-  fi
-  if [[ "$force" != "1" && -n "$cur_p" ]]; then
-    sb_info "提示：如曾在防火墙放行过订阅直链端口 ${cur_p}/tcp，可手动回收。"
-  fi
+  [[ "$(sb_get '.subscription.hosting' 'none')" == "builtin" ]] && sb_set '.subscription.hosting = "none" | .subscription.public_url = ""'
+  [[ "$force" != "1" && -n "$cur_p" ]] && sb_firewall_close_port tcp "$cur_p"
 }
 
 plugin_menu() {
   _sh_ensure_meta
   while true; do
-    local mode port host
+    local mode port host st_line
     mode="$(_sh_get '.mode' 'daemon')"
     port="$(_sh_get '.port' '38888')"
-    host="$(_sh_effective_host)"
-    echo ""
-    printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '                   🔗 订阅直链管理\n'
-    printf '%s========================================================%s\n' "$CYAN" "$R"
+    host="$(_sh_get '.public_host' '')"
     if [[ "$mode" == "daemon" ]]; then
-      printf '  运行模式 : 常驻直链  %s\n' "$(sb_service_badge "$SH_SVC")"
+      st_line="状态 : 常驻直链 $(sb_service_badge "$SH_SVC")  |  端口: ${port}/TCP  |  域名: ${host:-自动本机IP}"
     else
-      printf '  运行模式 : 临时直链 (5 分钟自动关)  %s\n' "$(_sh_temp_running && echo "${GREEN}● 运行中${R}" || echo "${DIM}○ 未开启 (0 端口)${R}")"
+      st_line="状态 : 临时模式 $(_sh_temp_running && echo "${GREEN}● 运行中${R}" || echo "${DIM}○ 未开启${R}")  |  端口: ${port}/TCP"
     fi
-    printf '  监听端口 : %s/TCP   |   对外地址: %s\n' "$port" "${host:-自动检测}"
-    printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    printf '  [1] 查看当前整份订阅链接\n'
+    sb_plugin_header "$st_line"
+    sb_menu_row "1" "$CYAN" "查看链接" "打印当前全部整份订阅链接" 12
     if [[ "$mode" == "daemon" ]]; then
-      printf '  [2] 重启常驻直链服务\n'
+      sb_menu_row "2" "$CYAN" "重启服务" "重启常驻订阅直链服务" 12
     else
-      printf '  [2] 立即开启 5 分钟临时直链 (扫完自动关)\n'
+      sb_menu_row "2" "$CYAN" "临时开启" "开启 5 分钟临时直链（到点自动关闭）" 12
     fi
-    printf '  [3] 切换运行模式 (常驻直链 ↔ 临时阅后即焚)\n'
-    printf '  [4] 修改直链端口 / 绑定订阅域名 (可选，默认自动用本机 IP)\n'
-    printf '  [5] 检查并放行订阅端口 (防火墙提示)\n'
-    if [[ "$mode" == "temp" ]] && _sh_temp_running; then
-      printf '  [6] 立即手动关闭临时直链\n'
-    fi
-    printf '  [0] 返回\n'
-    local sel=""
+    sb_menu_row "3" "$CYAN" "切换模式" "常驻直链 ↔ 5 分钟临时阅后即焚" 12
+    sb_menu_row "4" "$CYAN" "端口域名" "修改直链端口 / 绑定订阅域名（可选）" 12
+    sb_menu_row "5" "$CYAN" "放行端口" "检查并在防火墙一键放行订阅端口" 12
+    sb_plugin_footer_render
+
+    local sel="" rc=0
     read -r -p "请选择 [回车返回]: " sel || return 0
     sel="$(_sb_trim "$sel")"
     case "$sel" in
-      1)
-        _sh_print_urls || true
-        _sb_pause
-        ;;
+      1) _sh_print_urls || true; _sb_pause ;;
       2)
         if [[ "$mode" == "daemon" ]]; then
           _sh_write_service && systemctl restart "${SH_SVC}.service" && sleep 0.5
-          sb_ok "常驻直链状态: $(sb_service_badge "$SH_SVC")"
+          _sh_sync_profile_url
+          sb_ok "状态: $(sb_service_badge "$SH_SVC")"
         else
           _sh_start_temp || true
-          _sb_pause
         fi
+        _sb_pause
         ;;
       3)
         if [[ "$mode" == "daemon" ]]; then
           systemctl disable --now "${SH_SVC}.service" 2>/dev/null || true
-          _sh_set '.mode = "temp"'
-          _sh_sync_profile_url
-          sb_ok "已切换为【临时模式】（常驻服务已停止，平时 0 进程 0 端口）"
+          _sh_set '.mode = "temp"'; _sh_sync_profile_url
+          sb_ok "已切换为【临时模式】（平时 0 端口）"
+          sb_firewall_close_port tcp "$port"
         else
-          _sh_stop_temp
-          _sh_ensure_busybox || continue
-          _sh_set '.mode = "daemon"'
-          _sh_write_service
+          _sh_stop_temp; _sh_ensure_busybox || continue
+          _sh_set '.mode = "daemon"'; _sh_write_service
           systemctl restart "${SH_SVC}.service" || true
           _sh_sync_profile_url
-          sb_ok "已切换为【常驻模式】并启动订阅直链 (端口 ${port})"
+          sb_ok "已切换为【常驻模式】并启动服务 (端口 ${port})"
           sb_firewall_hint 1 || true
         fi
         ;;
       4)
-        local np="" nh=""
+        local old_p="$port" np="" nh=""
         read -r -p "新的直链端口 (当前 ${port}，留空不改): " np || continue
         np="$(_sb_trim "$np")"
         if [[ -n "$np" ]]; then
-          if sb_valid_port "$np"; then
-            _sh_set --argjson p "$np" '.port = $p'
-            port="$np"
-          else
-            sb_err "端口无效 (需 1~65535)"
-            continue
-          fi
+          sb_valid_port "$np" || { sb_err "端口无效"; continue; }
+          _sh_set --argjson p "$np" '.port = $p'; port="$np"
         fi
-        read -r -p "绑定订阅域名 (仅在已解析域名或 NAT 入口不同时填写，普通机器留空自动用本机 IP，输入 auto 恢复自动): " nh || continue
+        read -r -p "绑定订阅域名 (仅在已解析域名或 NAT 入口不同时填写，普通机器留空自动用本机 IP，输 auto 恢复自动): " nh || continue
         nh="$(_sb_trim "$nh")"
         if [[ "$nh" == "auto" ]]; then
           _sh_set '.public_host = ""'
         elif [[ -n "$nh" ]]; then
-          if sb_validate_host "$nh"; then
-            _sh_set --arg h "$nh" '.public_host = $h'
-          else
-            sb_err "地址格式无效"
-            continue
-          fi
+          sb_validate_host "$nh" || { sb_err "域名格式无效"; continue; }
+          _sh_set --arg h "$nh" '.public_host = $h'
         fi
         if [[ "$mode" == "daemon" ]]; then
-          _sh_write_service
-          systemctl restart "${SH_SVC}.service" || true
-          _sh_sync_profile_url
-          sb_ok "已更新直链配置并重启服务"
+          _sh_write_service; systemctl restart "${SH_SVC}.service" || true; _sh_sync_profile_url
+          sb_ok "已更新直链配置"
+          [[ "$old_p" != "$port" ]] && sb_firewall_close_port tcp "$old_p"
           sb_firewall_hint 1 || true
         else
           sb_ok "已保存新的临时直链参数"
         fi
         ;;
-      5)
-        sb_firewall_hint 1 || true
-        _sb_pause
-        ;;
-      6)
-        _sh_stop_temp
-        sb_ok "临时直链已手动关闭"
-        ;;
+      5) sb_firewall_hint 1 || true; _sb_pause ;;
       0|"") return 0 ;;
-      *) sb_warn "无效输入" ;;
+      *)
+        sb_plugin_footer_handle "$sel" || rc=$?
+        [[ "$rc" -eq 99 ]] && return 0
+        [[ "$rc" -eq 1 ]] && sb_warn "无效输入"
+        ;;
     esac
   done
 }
