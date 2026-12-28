@@ -274,13 +274,13 @@ sb_firewall_hint() {
   echo ""
   case "$fw_type" in
     ufw)
-      sb_warn "端口放行提示（检测到本机已开启 UFW 防火墙）："
+      printf '%s!%s 端口放行提示（检测到本机已开启 UFW 防火墙）：\n' "$YELLOW" "$R"
       ;;
     nftables|iptables|firewalld)
-      sb_warn "端口放行提示（检测到本机已开启 ${fw_type} 防火墙，为防误改现有规则，本脚本不会自动修改）："
+      printf '%s!%s 端口放行提示（检测到本机已开启 %s 防火墙，为防误改现有规则，本脚本不会自动修改）：\n' "$YELLOW" "$R" "$fw_type"
       ;;
     *)
-      sb_info "端口放行提示（本机未检测到拦截型防火墙；如使用阿里云/甲骨文/AWS 等云商，请在网页安全组放行）："
+      printf '%s●%s 端口放行提示（本机未检测到拦截型防火墙；如使用阿里云/甲骨文/AWS 等云商，请在网页安全组放行）：\n' "$CYAN" "$R"
       ;;
   esac
 
@@ -288,12 +288,14 @@ sb_firewall_hint() {
     printf '  说明：当前为 NAT 小鸡模式，请在商家端口转发面板将下列内网端口映射出去。\n'
   fi
   if [[ ${#tcp_list[@]} -gt 0 ]]; then
-    local IFS=', '
-    printf '    TCP 端口 : %s\n' "${tcp_list[*]}"
+    local joined="${tcp_list[0]}" idx
+    for ((idx = 1; idx < ${#tcp_list[@]}; idx++)); do joined="${joined}, ${tcp_list[$idx]}"; done
+    printf '    TCP 端口 : %s\n' "$joined"
   fi
   if [[ ${#udp_list[@]} -gt 0 ]]; then
-    local IFS=', '
-    printf '    UDP 端口 : %s\n' "${udp_list[*]}"
+    local joined="${udp_list[0]}" idx
+    for ((idx = 1; idx < ${#udp_list[@]}; idx++)); do joined="${joined}, ${udp_list[$idx]}"; done
+    printf '    UDP 端口 : %s\n' "$joined"
   fi
   if [[ "$vmess_local" == "1" ]]; then
     printf '    备注     : VMess (127.0.0.1:%s) 仅本机内部供 Argo 使用，无需对外开放。\n' "$vmess_port"

@@ -595,41 +595,67 @@ sb_plugin_manager_menu() {
         _sb_print_plugin_card "$cid" "$cnm" "自定义插件" "$st_b" "$cdesc" "$key_desc" "$f"
         if [[ "$has_menu" -eq 1 ]]; then
           printf '  [1] 打开菜单  [2] 启用/禁用  [3] 自定义快捷键  [4] 编辑源码  [5] 一键卸载  [0] 返回\n'
-        else
-          printf '  [2] 启用/禁用  [4] 编辑源码  [5] 一键卸载  [0] 返回\n'
-        fi
-        local act=""
-        read -r -p "请选择 [回车返回]: " act || continue
-        act="$(_sb_trim "$act")"
-        case "$act" in
-          1) [[ "$has_menu" -eq 1 ]] && sb_plugin_run_menu_by_file "$f" ;;
-          2) sb_plugin_toggle "$cid" custom && sb_sync_all ;;
-          3) [[ "$has_menu" -eq 1 ]] && sb_plugin_set_key_menu "$cid" "$def_k" ;;
-          4)
-            local ed="${EDITOR:-$(command -v nano 2>/dev/null || command -v vi 2>/dev/null || true)}"
-            if [[ -n "$ed" ]]; then
-              "$ed" "$f" || true
-              _sb_validate_plugin_file "$f" && sb_sync_all
-            else
-              sb_warn "未找到 nano/vi 编辑器，文件位于: $f"
-            fi
-            ;;
-          5)
-            read -r -p "确认一键卸载并删除自定义插件 [${cid}]? [y/N]: " yn || continue
-            if [[ "$yn" =~ ^[Yy]$ ]]; then
-              _sb_plugin_load "$f"
-              if declare -F plugin_uninstall >/dev/null 2>&1; then
-                plugin_uninstall || true
+          local act=""
+          read -r -p "请选择 [0-5, 回车返回]: " act || continue
+          act="$(_sb_trim "$act")"
+          case "$act" in
+            1) sb_plugin_run_menu_by_file "$f" ;;
+            2) sb_plugin_toggle "$cid" custom && sb_sync_all ;;
+            3) sb_plugin_set_key_menu "$cid" "$def_k" ;;
+            4)
+              local ed="${EDITOR:-$(command -v nano 2>/dev/null || command -v vi 2>/dev/null || true)}"
+              if [[ -n "$ed" ]]; then
+                "$ed" "$f" || true
+                _sb_validate_plugin_file "$f" && sb_sync_all
+              else
+                sb_warn "未找到 nano/vi 编辑器，文件位于: $f"
               fi
-              _sb_plugin_reset
-              rm -f "$f"
-              sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${cid}\"]) | .plugins.keys = ((.plugins.keys // {}) | del(.\"${cid}\"))"
-              sb_ok "已卸载并删除自定义插件: ${cid}"
-              sb_info "清理提醒：若该插件（如第三方测速脚本）曾自行安装过额外系统包，可按需运行 apt autoremove 清理不再需要的残留包。"
-              sb_sync_all
-            fi
-            ;;
-        esac
+              ;;
+            5)
+              read -r -p "确认一键卸载并删除自定义插件 [${cid}]? [y/N]: " yn || continue
+              if [[ "$yn" =~ ^[Yy]$ ]]; then
+                _sb_plugin_load "$f"
+                declare -F plugin_uninstall >/dev/null 2>&1 && plugin_uninstall || true
+                _sb_plugin_reset
+                rm -f "$f"
+                sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${cid}\"]) | .plugins.keys = ((.plugins.keys // {}) | del(.\"${cid}\"))"
+                sb_ok "已卸载并删除自定义插件: ${cid}"
+                sb_info "清理提醒：若该插件（如第三方测速脚本）曾自行安装过额外系统包，可按需运行 apt autoremove 清理不再需要的残留包。"
+                sb_sync_all
+              fi
+              ;;
+          esac
+        else
+          printf '  [1] 启用/禁用  [2] 编辑源码  [3] 一键卸载  [0] 返回\n'
+          local act=""
+          read -r -p "请选择 [0-3, 回车返回]: " act || continue
+          act="$(_sb_trim "$act")"
+          case "$act" in
+            1) sb_plugin_toggle "$cid" custom && sb_sync_all ;;
+            2)
+              local ed="${EDITOR:-$(command -v nano 2>/dev/null || command -v vi 2>/dev/null || true)}"
+              if [[ -n "$ed" ]]; then
+                "$ed" "$f" || true
+                _sb_validate_plugin_file "$f" && sb_sync_all
+              else
+                sb_warn "未找到 nano/vi 编辑器，文件位于: $f"
+              fi
+              ;;
+            3)
+              read -r -p "确认一键卸载并删除自定义插件 [${cid}]? [y/N]: " yn || continue
+              if [[ "$yn" =~ ^[Yy]$ ]]; then
+                _sb_plugin_load "$f"
+                declare -F plugin_uninstall >/dev/null 2>&1 && plugin_uninstall || true
+                _sb_plugin_reset
+                rm -f "$f"
+                sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${cid}\"]) | .plugins.keys = ((.plugins.keys // {}) | del(.\"${cid}\"))"
+                sb_ok "已卸载并删除自定义插件: ${cid}"
+                sb_info "清理提醒：若该插件（如第三方测速脚本）曾自行安装过额外系统包，可按需运行 apt autoremove 清理不再需要的残留包。"
+                sb_sync_all
+              fi
+              ;;
+          esac
+        fi
       fi
     else
       sb_warn "无效输入: $sel"
