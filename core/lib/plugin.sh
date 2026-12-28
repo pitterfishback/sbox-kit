@@ -121,7 +121,7 @@ sb_plugins_menu_entries() {
     _sb_plugin_load "$f"
     if declare -F plugin_menu >/dev/null 2>&1; then
       key="$(sb_plugin_effective_key "$PLUGIN_ID" "$PLUGIN_KEY")"
-      if [[ "$key" =~ ^[a-z]$ && "$used_keys" != *" $key "* ]]; then
+      if [[ "$key" =~ ^[a-z]{1,2}$ && "$used_keys" != *" $key "* ]]; then
         used_keys="${used_keys}${key} "
         st=""
         if declare -F plugin_status >/dev/null 2>&1; then
@@ -140,7 +140,7 @@ sb_plugin_set_key_menu() {
   cur_key="$(sb_plugin_effective_key "$pid" "$def_key")"
   printf '  当前主菜单快捷键: %s  (默认: %s)\n' "${cur_key:-无/隐藏}" "${def_key:-无}"
   local nk=""
-  read -r -p "输入新的单字母快捷键 [a-z]（输入 - 隐藏，输入 reset 恢复默认，回车取消）: " nk || return 0
+  read -r -p "输入新的 1~2 位字母快捷键 [a-z / aa-zz]（输入 - 隐藏，输入 reset 恢复默认，回车取消）: " nk || return 0
   nk="$(_sb_trim "$nk" | tr '[:upper:]' '[:lower:]')"
   [[ -n "$nk" ]] || return 0
   if [[ "$nk" == "reset" ]]; then
@@ -153,8 +153,8 @@ sb_plugin_set_key_menu() {
     sb_ok "已将 [${pid}] 从主菜单快捷区隐藏（插件仍保持运行）"
     return 0
   fi
-  if [[ ! "$nk" =~ ^[a-z]$ ]]; then
-    sb_err "快捷键必须为单个英文字母 (a-z)"
+  if [[ ! "$nk" =~ ^[a-z]{1,2}$ ]]; then
+    sb_err "快捷键必须为 1~2 位英文字母 (如 a / sp / jp)"
     return 1
   fi
   # 检查是否与其它已启插件撞键
@@ -205,17 +205,21 @@ sb_plugin_install_official() {
 
 sb_plugin_uninstall_official() {
   local id="$1"
+  local force="${2:-0}"
   local dst="$SBOX_PLUGINS_OFFICIAL/${id}.sh"
   if [[ -f "$dst" ]]; then
     _sb_plugin_load "$dst"
     if declare -F plugin_uninstall >/dev/null 2>&1; then
-      plugin_uninstall || true
+      plugin_uninstall "$force" || true
     fi
     _sb_plugin_reset
     rm -f "$dst"
   fi
-  sb_set ".plugins.enabled = ((.plugins.enabled // []) - [\"$id\"])"
+  sb_set ".plugins.enabled = ((.plugins.enabled // []) - [\"$id\"]) | .plugins.keys = ((.plugins.keys // {}) | del(.\"$id\"))"
   sb_ok "已卸载官方插件: $id"
+  if [[ "$force" != "1" ]]; then
+    sb_info "清理提醒：如该插件运行期间你曾额外手动安装过辅助包，可按需执行 apt autoremove 检查孤儿依赖。"
+  fi
 }
 
 sb_plugin_toggle() {
@@ -262,9 +266,11 @@ sb_plugin_add_custom_menu() {
   printf '  [1] 通过网址 URL 一键拉取安装 (.sh 原始链接)\n'
   printf '  [2] 从本机文件路径导入 (如 /tmp/route-xx.sh)\n'
   printf '  [3] 一键生成空白标准插件模板 (分流 / 订阅 / 工具菜单)\n'
+  printf '  [4] 一键封装第三方脚本 / 外部命令为工具插件 (如测速脚本)\n'
   printf '  [0] 返回\n'
   local mode=""
-  read -r -p "请选择新增方式 [0-3]: " mode || return 0
+  read -r -p "请选择新增方式 [0-4, 回车返回]: " mode || return 0
+  mode="$(_sb_trim "$mode")"
   case "$mode" in
     1)
       local url="" pname="" tmpf=""
@@ -315,9 +321,9 @@ sb_plugin_add_custom_menu() {
       read -r -p "选择模板 [1-3，默认 1]: " tkind || return 0
       tkind="${tkind:-1}"
       if [[ "$tkind" == "3" ]]; then
-        read -r -p "主菜单固定单字母快捷键 (如 w / t，留空仅在插件管理中进入): " pkey || return 0
-        pkey="$(printf '%s' "$pkey" | tr '[:upper:]' '[:lower:]')"
-        [[ -z "$pkey" || "$pkey" =~ ^[a-z]$ ]] || { sb_warn "快捷键无效，已留空"; pkey=""; }
+        read -r -p "主菜单 1~2 位字母快捷键 (如 w / sp，留空仅在插件管理中进入): " pkey || return 0
+        pkey="$(_sb_trim "$pkey" | tr '[:upper:]' '[:lower:]')"
+        [[ -z "$pkey" || "$pkey" =~ ^[a-z]{1,2}$ ]] || { sb_warn "快捷键无效，已留空"; pkey=""; }
       fi
       case "$tkind" in
         1)
@@ -387,6 +393,61 @@ EOF
           else
             sb_warn "语法校验未通过，请修复后再运行 sb --sync"
           fi
+        fi
+      fi
+      ;;
+    4)
+      local pname="" title="" pkey="" cmd_str="" dst=""
+      read -r -p "插件英文标识 (如 tool-speedtest): " pname || return 0
+      pname="$(_sb_trim "$pname")"
+      [[ "$pname" =~ ^[A-Za-z0-9_-]+$ ]] || { sb_err "仅允许字母、数字、横杠和下划线"; return 1; }
+      dst="$SBOX_PLUGINS_CUSTOM/${pname}.sh"
+      [[ ! -f "$dst" ]] || { sb_err "插件已存在: $dst"; return 1; }
+      read -r -p "插件中文名称 (如 网络测速): " title || return 0
+      title="$(_sb_trim "$title")"
+      title="${title:-$pname}"
+      read -r -p "主菜单 1~2 位字母快捷键 (如 sp，直接回车则只在插件管理内运行): " pkey || return 0
+      pkey="$(_sb_trim "$pkey" | tr '[:upper:]' '[:lower:]')"
+      [[ -z "$pkey" || "$pkey" =~ ^[a-z]{1,2}$ ]] || { sb_warn "快捷键需为 1~2 位字母，已留空"; pkey=""; }
+      read -r -p "请输入要执行的完整命令 (如 bash <(curl -fsSL https://...)): " cmd_str || return 0
+      cmd_str="$(_sb_trim "$cmd_str")"
+      [[ -n "$cmd_str" ]] || { sb_err "命令不能为空"; return 1; }
+
+      # 使用单引号安全写入执行命令，避免生成期变量提前展开
+      local escaped_cmd
+      escaped_cmd="${cmd_str//\'/\'\\\'\'}"
+      cat > "$dst" <<EOF
+#!/usr/bin/env bash
+PLUGIN_API="1"
+PLUGIN_ID="${pname}"
+PLUGIN_NAME="${title}"
+PLUGIN_DESC="外部命令 / 第三方工具封装插件"
+PLUGIN_KEY="${pkey}"
+
+plugin_status() {
+  echo "外部工具 (按需运行)"
+}
+
+plugin_menu() {
+  local run_cmd='${escaped_cmd}'
+  echo ""
+  sb_info "即将运行外部工具 [${title}]："
+  printf '  %s%s%s\n' "\$DIM" "\$run_cmd" "\$R"
+  local yn=""
+  read -r -p "确认开始运行? [Y/n]: " yn || return 0
+  if [[ -z "\$yn" || "\$yn" =~ ^[Yy]\$ ]]; then
+    bash -c "\$run_cmd" || sb_warn "命令执行退出码非 0"
+    _sb_pause
+  fi
+}
+EOF
+      chmod 700 "$dst"
+      if _sb_validate_plugin_file "$dst"; then
+        sb_ok "已封装工具插件: $dst"
+        if [[ -n "$pkey" ]]; then
+          sb_info "下次回到主菜单直接敲 [${pkey}] 即可一键运行！"
+        else
+          sb_info "以后在 [4] 插件管理中选中本插件即可一键运行。"
         fi
       fi
       ;;
@@ -509,11 +570,17 @@ sb_plugin_manager_menu() {
             fi
             ;;
           5)
-            read -r -p "确认永久删除自定义插件 [${cid}]? [y/N]: " yn || continue
+            read -r -p "确认一键卸载并删除自定义插件 [${cid}]? [y/N]: " yn || continue
             if [[ "$yn" =~ ^[Yy]$ ]]; then
+              _sb_plugin_load "$f"
+              if declare -F plugin_uninstall >/dev/null 2>&1; then
+                plugin_uninstall || true
+              fi
+              _sb_plugin_reset
               rm -f "$f"
               sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${cid}\"]) | .plugins.keys = ((.plugins.keys // {}) | del(.\"${cid}\"))"
-              sb_ok "已删除自定义插件: ${cid}"
+              sb_ok "已卸载并删除自定义插件: ${cid}"
+              sb_info "清理提醒：若该插件（如第三方测速工具）曾自行安装额外依赖或缓存，可按需运行 apt autoremove 检查孤儿依赖。"
               sb_sync_all
             fi
             ;;

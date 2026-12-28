@@ -31,8 +31,9 @@ bash ./install.sh --offline-src /path/to/sbox-kit
 | `sb` | 打开控制面板（固定核心 `[1]~[6]` + 已启插件助记首字母） |
 | `sb2` | 快捷直达节点聚合插件（支持 `sb2 <优选IP>` 一行换 IP、`sb2 --test` 批量实测） |
 | `sb --sync` | 立即按 `profile.json` 与已启插件重新渲染配置与订阅 |
-| `sb --argo-ip <IP\|域名>` | 一行更换本机 Argo 优选 IP 并自动刷新订阅 |
+| `sb --argo-ip <IP\|域名>` | 一行更换本机 Argo 优选地址并自动刷新订阅 |
 | `sb --update` | 一键检查并带回滚升级 `sing-box` 与已启插件内核 |
+| `sb --uninstall` | 一键彻底卸载 `sbox-kit` 及全部已装插件（含孤儿依赖清理提醒） |
 
 ---
 

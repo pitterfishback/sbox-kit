@@ -126,9 +126,30 @@ plugin_install() {
 }
 
 plugin_uninstall() {
+  local force="${1:-0}"
   systemctl disable --now argo.service 2>/dev/null || true
-  rm -f "${SBOX_SYSTEMD_DIR}/argo.service" "$ARGO_META" "$ARGO_ENV"
+  rm -f "${SBOX_SYSTEMD_DIR}/argo.service" "$ARGO_META" "$ARGO_ENV" "$SBOX_BAK_DIR/cloudflared.bak"
   systemctl daemon-reload
+  if [[ "$force" == "1" ]]; then
+    rm -f "$ARGO_BIN"
+    return 0
+  fi
+  if [[ -f "$ARGO_BIN" ]]; then
+    local yn=""
+    read -r -p "是否一并删除 ${ARGO_BIN} 二进制程序? [Y/n]: " yn || true
+    [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]] && rm -f "$ARGO_BIN" && sb_ok "已删除 cloudflared"
+  fi
+  if [[ "$(sb_get '.protocols.vmess.enabled' 'false')" == "true" ]]; then
+    local close_vm=""
+    read -r -p "Argo 已卸载，是否顺便关闭 VMess 协议（避免其回退为公网明文监听）? [Y/n]: " close_vm || true
+    if [[ -z "$close_vm" || "$close_vm" =~ ^[Yy]$ ]]; then
+      sb_set '.protocols.vmess.enabled = false'
+      sb_ok "已同步关闭 VMess 协议"
+    else
+      sb_warn "保留了 VMess-WS 基础协议，请注意避免长期裸 IP 明文直连。"
+    fi
+  fi
+  sb_info "提示：如不再需要该隧道，可自行到 Cloudflare Zero Trust 后台删除隧道记录。"
 }
 
 # 启用 Argo 后自动将 vmess-sb 监听收口至 127.0.0.1，杜绝公网明文暴露

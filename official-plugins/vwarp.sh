@@ -160,9 +160,21 @@ plugin_install() {
 }
 
 plugin_uninstall() {
+  local force="${1:-0}"
   systemctl disable --now vwarp.service 2>/dev/null || true
-  rm -f "${SBOX_SYSTEMD_DIR}/vwarp.service" "$VWARP_META"
+  rm -f "${SBOX_SYSTEMD_DIR}/vwarp.service" "$VWARP_META" "$SBOX_BAK_DIR/vwarp.bak"
+  rm -rf "$VWARP_CACHE"
   systemctl daemon-reload
+  if [[ "$force" == "1" ]]; then
+    rm -f "$VWARP_BIN"
+    return 0
+  fi
+  if [[ -f "$VWARP_BIN" ]]; then
+    local yn=""
+    read -r -p "是否一并删除 ${VWARP_BIN} 二进制程序? [Y/n]: " yn || true
+    [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]] && rm -f "$VWARP_BIN" && sb_ok "已删除 vwarp"
+  fi
+  sb_warn "清理提醒：请检查 ${SBOX_PLUGINS_CUSTOM}/ 中是否有指向 127.0.0.1:40000 的自定义分流插件，若有请一并禁用或删除！"
 }
 
 plugin_upgrade() {

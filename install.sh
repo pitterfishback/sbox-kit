@@ -10,6 +10,14 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --offline-src) OFFLINE_SRC="$2"; shift 2 ;;
     --core-only) NON_INTERACTIVE="1"; shift ;;
+    --uninstall)
+      if [[ -x /usr/local/bin/sb ]]; then
+        exec /usr/local/bin/sb --uninstall
+      else
+        echo "未检测到已安装的 sbox-kit (/usr/local/bin/sb)" >&2
+        exit 1
+      fi
+      ;;
     *) shift ;;
   esac
 done

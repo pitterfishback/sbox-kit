@@ -91,12 +91,14 @@ _sb_pause() {
 }
 
 _sb_menu_row() {
-  local key="$1" color="$2" title="$3" desc="$4"
+  local key="$1" color="$2" title="$3" desc="$4" key_w="${5:-1}"
+  local kpad=$((key_w - ${#key}))
+  [[ "$kpad" -lt 0 ]] && kpad=0
   local pad_len=12 disp_w spaces
   disp_w="$(_sb_display_width "$title")"
   spaces=$((pad_len - disp_w))
   [[ "$spaces" -lt 2 ]] && spaces=2
-  printf '  %s[%s]%s %s%*s%s\n' "$color" "$key" "$R" "$title" "$spaces" "" "$desc"
+  printf '  %s[%s]%s%*s %s%*s%s\n' "$color" "$key" "$R" "$kpad" "" "$title" "$spaces" "" "$desc"
 }
 
 _sb_pick_proto() {
@@ -424,7 +426,70 @@ menu_diagnostics() {
   done
 }
 
-# ==================== [6] 服务与维护 ====================
+# 统一一键彻底卸载入口（菜单与 sb --uninstall 共用）
+sb_uninstall_all() {
+  echo ""
+  printf '%s========================================================%s\n' "$RED" "$R"
+  printf '                🗑️  一键彻底卸载 sbox-kit\n'
+  printf '%s========================================================%s\n' "$RED" "$R"
+  sb_warn "此操作将停止并移除 sing-box、全部官方插件服务与二进制、/opt/sbox-kit 与 /var/lib/sbox-kit。"
+  local cf=""
+  read -r -p "确认彻底卸载？请输入 UNINSTALL 继续（回车取消）: " cf || return 0
+  cf="$(_sb_trim "$cf")"
+  [[ "$cf" == "UNINSTALL" ]] || { sb_info "已取消卸载。"; return 0; }
+
+  # 卸载前记录曾启用过的端口，用于最后提醒清理防火墙规则
+  local opened_ports=""
+  if [[ -f "$SBOX_PROFILE" ]]; then
+    opened_ports="$("$JQ_BIN" -r '[.protocols | to_entries[] | select(.value.enabled==true) | "\(.key):\(.value.port)"] | join(", ")' "$SBOX_PROFILE" 2>/dev/null || true)"
+  fi
+
+  local keep_cfg="n"
+  read -r -p "是否保留 /etc/sbox-kit 备份一份到 /root 后再删除? [y/N]: " keep_cfg || true
+  if [[ "$keep_cfg" =~ ^[Yy]$ && -d "$SBOX_ETC_DIR" ]]; then
+    local bak="/root/sbox-kit-pre-uninstall-$(date +%Y%m%d-%H%M%S).tar.gz"
+    tar -czpf "$bak" -C / "${SBOX_ETC_DIR#/}"
+    chmod 600 "$bak"
+    sb_ok "已备份至: $bak"
+  fi
+
+  # 1. 逐个卸载所有官方插件（含其 systemd 服务、二进制与缓存）
+  local f
+  shopt -s nullglob
+  for f in "$SBOX_PLUGINS_OFFICIAL"/*.sh; do
+    sb_plugin_uninstall_official "$(basename "$f" .sh)" 1 || true
+  done
+  for f in "$SBOX_PLUGINS_CUSTOM"/*.sh; do
+    _sb_plugin_load "$f"
+    declare -F plugin_uninstall >/dev/null 2>&1 && plugin_uninstall 1 || true
+    _sb_plugin_reset
+  done
+  shopt -u nullglob
+
+  # 2. 停止并移除 sing-box 服务与核心文件
+  systemctl disable --now sing-box.service 2>/dev/null || true
+  rm -f "$SBOX_SYSTEMD_DIR/sing-box.service" "$SBOX_BIN_DIR/sb" "$SBOX_BIN_DIR/sb2" "$SBOX_BIN_DIR/sbox-kit" "$SING_BOX_BIN"
+  rm -rf "${SBOX_SYSTEMD_DIR}/sing-box.service.d" "$SBOX_CORE_DIR" "$SBOX_ETC_DIR" "$SBOX_VAR_DIR" "$SBOX_BAK_DIR" /var/cache/sbox-kit
+
+  # 3. 仅当 jq 是安装在 /usr/local/bin/jq（非系统 apt 包）时询问是否一并清除
+  if [[ -f "$SBOX_BIN_DIR/jq" ]]; then
+    local rm_jq=""
+    read -r -p "检测到静态工具 ${SBOX_BIN_DIR}/jq，是否一并删除? [y/N]: " rm_jq || true
+    [[ "$rm_jq" =~ ^[Yy]$ ]] && rm -f "$SBOX_BIN_DIR/jq"
+  fi
+
+  systemctl daemon-reload
+  echo ""
+  sb_ok "sbox-kit 核心、插件、服务与数据已全部清除干净！"
+  echo ""
+  printf '%s【收尾与孤儿依赖清理提醒】%s\n' "$YELLOW" "$R"
+  [[ -n "$opened_ports" ]] && printf '  1. 如曾在防火墙 (nftables/ufw) 放行过节点端口，记得回收: %s\n' "$opened_ports"
+  printf '  2. 如曾在 Caddy / Nginx 配过 /var/lib/sbox-kit/sub 静态订阅块，记得顺手移除并重载。\n'
+  printf '  3. 如安装过程或第三方插件曾通过 apt 安装过额外包，可运行 apt autoremove 检查孤儿依赖。\n'
+  exit 0
+}
+
+# ==================== [6] 服务维护 ====================
 menu_maintenance() {
   while true; do
     echo ""
@@ -437,7 +502,7 @@ menu_maintenance() {
     printf '  [2] 查看最近 40 行运行/报错日志\n'
     printf '  [3] 校验当前 config.json 语法\n'
     printf '  [4] 打包备份 /etc/sbox-kit 到 /root\n'
-    printf '  [5] 彻底卸载 sbox-kit\n'
+    printf '  [5] 一键彻底卸载 sbox-kit (含全部插件与清理提醒)\n'
     printf '  [0] 返回\n'
     local sel=""
     read -r -p "请选择 [0-5, 回车返回]: " sel || return 0
@@ -459,21 +524,7 @@ menu_maintenance() {
         chmod 600 "$bak"
         sb_ok "已备份至: $bak (600 权限，内含密钥请妥善保管)"
         ;;
-      5)
-        read -r -p "危险操作！确认彻底卸载 sbox-kit 及所有已装插件与配置？请输入 UNINSTALL 确认: " cf || continue
-        if [[ "$cf" == "UNINSTALL" ]]; then
-          for f in "$SBOX_PLUGINS_OFFICIAL"/*.sh; do
-            [[ -f "$f" ]] || continue
-            sb_plugin_uninstall_official "$(basename "$f" .sh)" || true
-          done
-          systemctl disable --now sing-box.service 2>/dev/null || true
-          rm -f "$SBOX_SYSTEMD_DIR/sing-box.service" "$SBOX_BIN_DIR/sb" "$SBOX_BIN_DIR/sb2" "$SBOX_BIN_DIR/sbox-kit" "$SING_BOX_BIN"
-          rm -rf "$SBOX_CORE_DIR" "$SBOX_ETC_DIR" "$SBOX_VAR_DIR" "$SBOX_BAK_DIR"
-          systemctl daemon-reload
-          sb_ok "sbox-kit 已彻底卸载干净。"
-          exit 0
-        fi
-        ;;
+      5) sb_uninstall_all ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;
     esac
@@ -510,6 +561,13 @@ run_main_menu() {
       [[ -n "$line" ]] && plugin_entries+=("$line")
     done < <(sb_plugins_menu_entries)
 
+    # 计算当前最大按键宽度（存在 2 位字母插件键时自动全表对齐）
+    local max_kw=1 entry k id nm st f
+    for entry in "${plugin_entries[@]}"; do
+      IFS='|' read -r k id nm st f <<< "$entry"
+      [[ ${#k} -gt "$max_kw" ]] && max_kw=${#k}
+    done
+
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '                 🚀 sbox-kit 控制面板\n'
@@ -519,27 +577,26 @@ run_main_menu() {
     printf '  已启协议   : %s\n' "$(_sb_enabled_protos_text)"
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
     printf '  %s【核心管理】%s\n' "$BOLD" "$R"
-    _sb_menu_row "1" "$CYAN" "节点订阅" "看链接与订阅 / 刷新订阅 / 选格式与托管"
-    _sb_menu_row "2" "$CYAN" "协议参数" "增删 5 协议 / 改端口(NAT) / UUID·SNI / 证书"
-    _sb_menu_row "3" "$CYAN" "内核升级" "官方源校验并带回滚升级 sing-box 与插件内核"
-    _sb_menu_row "4" "$CYAN" "插件管理" "开关官方插件 / 新增·管理自定义插件"
-    _sb_menu_row "5" "$CYAN" "网络体检" "节点测速 / 送中检测 / 出站 IP 策略"
-    _sb_menu_row "6" "$CYAN" "服务维护" "重启服务 / 看报错日志 / 备份配置 / 彻底卸载"
+    _sb_menu_row "1" "$CYAN" "节点订阅" "看链接与订阅 / 刷新订阅 / 选格式与托管" "$max_kw"
+    _sb_menu_row "2" "$CYAN" "协议参数" "增删 5 协议 / 改端口(NAT) / UUID·SNI / 证书" "$max_kw"
+    _sb_menu_row "3" "$CYAN" "内核升级" "官方源校验并带回滚升级 sing-box 与插件内核" "$max_kw"
+    _sb_menu_row "4" "$CYAN" "插件管理" "开关官方插件 / 新增·管理自定义插件" "$max_kw"
+    _sb_menu_row "5" "$CYAN" "网络体检" "节点测速 / 送中检测 / 出站 IP 策略" "$max_kw"
+    _sb_menu_row "6" "$CYAN" "服务维护" "重启服务 / 看报错日志 / 备份配置 / 彻底卸载" "$max_kw"
 
     local pkeys_hint=""
     if [[ ${#plugin_entries[@]} -gt 0 ]]; then
       echo ""
       printf '  %s【已启插件】%s\n' "$BOLD" "$R"
-      local entry k id nm st f
       for entry in "${plugin_entries[@]}"; do
         IFS='|' read -r k id nm st f <<< "$entry"
-        _sb_menu_row "$k" "$GREEN" "$nm" "$st"
+        _sb_menu_row "$k" "$GREEN" "$nm" "$st" "$max_kw"
         pkeys_hint="${pkeys_hint}${k}/"
       done
     fi
 
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    printf '  %s[0]%s 退出\n' "$CYAN" "$R"
+    _sb_menu_row "0" "$CYAN" "退出" "" "$max_kw"
     printf '%s========================================================%s\n' "$CYAN" "$R"
 
     local prompt="请选择 [1-6"
@@ -587,6 +644,9 @@ main() {
     --update)
       sb_upgrade_menu
       ;;
+    --uninstall)
+      sb_uninstall_all
+      ;;
     --argo-ip)
       shift
       local pf
@@ -610,7 +670,8 @@ main() {
   (无参数)                打开 sbox-kit 交互控制面板
   --sync                  重新渲染 config.json 与订阅并按需平滑重启
   --update                一键检查并安全回滚升级内核与插件
-  --argo-ip <IP|域名>     一行更换本机 Argo 优选 IP 并自动刷新订阅
+  --uninstall             一键彻底卸载 sbox-kit 及全部已装插件
+  --argo-ip <IP|域名>     一行更换本机 Argo 优选地址并自动刷新订阅
   --plugin <id> [参数...] 直达指定插件菜单或快捷参数
   --version               显示版本信息
 EOF

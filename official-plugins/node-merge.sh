@@ -60,7 +60,21 @@ plugin_install() {
 }
 
 plugin_uninstall() {
-  sb_warn "保留外部节点数据文件 $EXTRA_JSON（如需清理请手动删除）"
+  local force="${1:-0}"
+  if [[ "$force" == "1" ]]; then
+    rm -f "$EXTRA_JSON"
+    return 0
+  fi
+  if [[ -f "$EXTRA_JSON" ]]; then
+    local yn=""
+    read -r -p "是否一并删除外部节点数据文件 ${EXTRA_JSON}? [y/N]: " yn || true
+    if [[ "$yn" =~ ^[Yy]$ ]]; then
+      rm -f "$EXTRA_JSON"
+      sb_ok "已删除外部节点数据文件"
+    else
+      sb_info "已保留数据文件 ${EXTRA_JSON}（日后重装可直接复用）"
+    fi
+  fi
 }
 
 # 将启用的外部节点（并同步替换其中 Argo 优选地址）追加进 nodes.json，打上 _extra: true 标签
