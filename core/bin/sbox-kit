@@ -51,7 +51,7 @@ _sb_enabled_protos_text() {
 
 _sb_sub_summary_text() {
   local fmts host_mode pub_url pub_dom
-  fmts="$("$JQ_BIN" -r '(.subscription.formats // []) | map(if .=="flclash" then "Mihomo" elif .=="v2ray" then "通用链接" elif .=="singbox" then "sing-box" else . end) | join(" / ")' "$SBOX_PROFILE" 2>/dev/null || true)"
+  fmts="$("$JQ_BIN" -r '(.subscription.formats // []) | map(if .=="flclash" then "Clash" elif .=="v2ray" then "通用链接" elif .=="singbox" then "sing-box" else . end) | join(" / ")' "$SBOX_PROFILE" 2>/dev/null || true)"
   host_mode="$(sb_get '.subscription.hosting' 'none')"
   pub_url="$(sb_get '.subscription.public_url' '')"
   pub_dom="${pub_url#https://}"
@@ -149,7 +149,7 @@ menu_qr_share() {
 
     local sub_labels=() sub_urls=()
     if [[ -n "$pub_url" && -n "$tok" && "$hosting" != "none" ]]; then
-      [[ -f "$sub_dir/clmi.yaml" ]] && { sub_labels+=("Mihomo / Clash 订阅 (适用 FlClash/Verge/Stash)"); sub_urls+=("${pub_url%/}/${tok}/clmi.yaml"); }
+      [[ -f "$sub_dir/clmi.yaml" ]] && { sub_labels+=("Clash 订阅 (适用 FlClash/Clash Verge/Stash)"); sub_urls+=("${pub_url%/}/${tok}/clmi.yaml"); }
       [[ -f "$sub_dir/sub.txt" ]]   && { sub_labels+=("通用链接订阅 (适用 小火箭/v2rayN/NekoBox)"); sub_urls+=("${pub_url%/}/${tok}/sub.txt"); }
       [[ -f "$sub_dir/sbox.json" ]] && { sub_labels+=("sing-box 原生订阅"); sub_urls+=("${pub_url%/}/${tok}/sbox.json"); }
     fi
@@ -223,14 +223,14 @@ menu_nodes_and_sub() {
     printf '  节点地址模式 : %s\n' "$(_sb_node_stack_label)"
     printf '  静态输出目录 : %s\n' "${sub_dir:-未生成}"
     if [[ -n "$pub_url" && -n "$tok" && "$hosting" != "none" ]]; then
-      [[ -f "$sub_dir/clmi.yaml" ]] && printf '  Mihomo/Clash : %s/%s/clmi.yaml\n' "${pub_url%/}" "$tok"
+      [[ -f "$sub_dir/clmi.yaml" ]] && printf '  Clash 订阅   : %s/%s/clmi.yaml\n' "${pub_url%/}" "$tok"
       [[ -f "$sub_dir/sub.txt" ]]   && printf '  通用链接订阅 : %s/%s/sub.txt\n' "${pub_url%/}" "$tok"
       [[ -f "$sub_dir/sbox.json" ]] && printf '  sing-box 原生: %s/%s/sbox.json\n' "${pub_url%/}" "$tok"
     fi
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
     printf '  [1] 打印全部单节点分享链接\n'
     printf '  [2] 立即刷新配置与订阅\n'
-    printf '  [3] 勾选订阅格式 (Mihomo/Clash · 通用链接 · sing-box)\n'
+    printf '  [3] 勾选订阅格式 (Clash · 通用链接 · sing-box)\n'
     printf '  [4] 设置订阅托管方式与公网域名 (查看 Caddy 示例)\n'
     printf '  [5] 切换节点地址模式 (双栈 V6+V4 / 仅 IPv6 / 仅 IPv4)\n'
     printf '  [6] 二维码扫码分享 (订阅链接 / 单个节点)\n'
@@ -252,7 +252,7 @@ menu_nodes_and_sub() {
       2) sb_sync_all || true ;;
       3)
         echo ""
-        printf '  %s[1]%s Mihomo      clmi.yaml（FlClash / Clash Verge / Stash）\n' "$CYAN" "$R"
+        printf '  %s[1]%s Clash       clmi.yaml（FlClash / Clash Verge / Stash）\n' "$CYAN" "$R"
         printf '  %s[2]%s 通用链接    sub.txt（Shadowrocket / v2rayN / NekoBox）\n' "$CYAN" "$R"
         printf '  %s[3]%s sing-box    sbox.json（sing-box 原生客户端）\n' "$CYAN" "$R"
         local fraw="" parsed="" tok="" new_fmts=()

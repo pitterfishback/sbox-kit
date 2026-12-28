@@ -195,8 +195,8 @@ _inst_show_share_result() {
     local u_mi="" u_v2="" u_sb=""
     if [[ -f "$sub_dir/clmi.yaml" ]]; then
       u_mi="${pub_url%/}/${tok}/clmi.yaml"
-      printf '  Mihomo/Clash 订阅 : %s\n' "$u_mi"
-      [[ -z "$qr_payload" ]] && { qr_title="Mihomo / Clash 整份订阅"; qr_payload="$u_mi"; }
+      printf '  Clash 订阅        : %s\n' "$u_mi"
+      [[ -z "$qr_payload" ]] && { qr_title="Clash 整份订阅"; qr_payload="$u_mi"; }
     fi
     if [[ -f "$sub_dir/sub.txt" ]]; then
       u_v2="${pub_url%/}/${tok}/sub.txt"
@@ -241,8 +241,10 @@ _inst_show_share_result() {
     fi
     if [[ -f "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh" ]] && sb_plugin_is_enabled sub-httpd official; then
       printf '  %s提示：订阅直链当前为临时模式，进入 sb 后按 [s] 即可随时开启 5 分钟整份订阅链接。%s\n' "$DIM" "$R"
+    elif [[ -f "$sub_dir/clmi.yaml" || -f "$sub_dir/sub.txt" || -f "$sub_dir/sbox.json" ]]; then
+      printf '  %s提示：订阅文件已生成至 %s，可在 sb -> [1] -> [4] 查看 Caddy 托管示例，或在 [4] 插件管理启用「订阅直链」。%s\n' "$DIM" "$sub_dir" "$R"
     else
-      printf '  %s提示：进入 sb -> [1] -> [6] 可扫全部节点二维码；如需整份订阅链接，可在 [4] 插件管理启用「订阅直链」。%s\n' "$DIM" "$R"
+      printf '  %s提示：进入 sb -> [1] -> [6] 可扫全部节点二维码；日后如需整份订阅链接，可在 [4] 插件管理启用「订阅直链」。%s\n' "$DIM" "$R"
     fi
   fi
 }
@@ -404,32 +406,45 @@ case "$smode" in
   3) node_stack="dual";    dual_stack="true"  ;;
 esac
 
-# ---- [4/5] 选择订阅格式（严格空格隔开多选） ----
+# ---- [4/5] 订阅输出方式（节点均会自动生成，按需选整份订阅托管或单节点直连） ----
 echo ""
-printf '%s[4/5] 选择订阅格式（多选用空格隔开，回车默认 1）%s\n' "$BOLD" "$R"
-_inst_row "1" "Mihomo"   "clmi.yaml（FlClash / Clash Verge / Stash）"
-_inst_row "2" "通用链接" "sub.txt（Shadowrocket / v2rayN / NekoBox）"
-_inst_row "3" "sing-box" "sbox.json（sing-box 原生客户端）"
-sub_formats='["flclash"]'
-while true; do
-  read -r -p "请输入编号（多选用空格隔开，如 1 2 或 1 2 3，回车默认 1）: " fmode || fmode="1"
-  fmode="$(_sb_trim "${fmode:-1}")"
-  [[ -z "$fmode" ]] && fmode="1"
-  if ! fparsed="$(_sb_parse_space_nums 3 "$fmode")"; then
-    sb_warn "格式无效，多选请用空格隔开编号（1~3），例如：1 2 或 1 2 3。"
-    continue
-  fi
-  sel_fmts=()
-  for ftok in $fparsed; do
-    case "$ftok" in
-      1) sel_fmts+=("flclash") ;;
-      2) sel_fmts+=("v2ray") ;;
-      3) sel_fmts+=("singbox") ;;
-    esac
+printf '%s[4/5] 订阅输出方式%s（节点均会自动生成，按需选导入方式）\n' "$BOLD" "$R"
+_inst_row "1" "内置直链"   "自动安装「订阅直链」插件，生成整份订阅链接与二维码（默认）"
+_inst_row "2" "仅生文件"   "仅本地生成订阅文件，供已有 Caddy/Nginx 托管（不装直链插件）"
+_inst_row "3" "单节点链接" "不生成整份订阅，装完直接打印单节点链接与二维码（0 额外进程）"
+read -r -p "请选择 [1-3，回车默认 1]: " sub_mode || sub_mode="1"
+sub_mode="$(_sb_trim "${sub_mode:-1}")"
+[[ "$sub_mode" =~ ^[1-3]$ ]] || sub_mode="1"
+
+want_sub_httpd=0
+sub_formats='[]'
+if [[ "$sub_mode" == "1" || "$sub_mode" == "2" ]]; then
+  [[ "$sub_mode" == "1" ]] && want_sub_httpd=1
+  echo ""
+  printf '  %s选择订阅格式（多选用空格隔开，回车默认 1）%s\n' "$BOLD" "$R"
+  _inst_row "1" "Clash"    "clmi.yaml（FlClash / Clash Verge / Stash）"
+  _inst_row "2" "通用链接" "sub.txt（Shadowrocket / v2rayN / NekoBox）"
+  _inst_row "3" "sing-box" "sbox.json（sing-box 原生客户端）"
+  while true; do
+    read -r -p "请输入编号（多选用空格隔开，如 1 2 或 1 2 3，回车默认 1）: " fmode || fmode="1"
+    fmode="$(_sb_trim "${fmode:-1}")"
+    [[ -z "$fmode" ]] && fmode="1"
+    if ! fparsed="$(_sb_parse_space_nums 3 "$fmode")"; then
+      sb_warn "格式无效，多选请用空格隔开编号（1~3），例如：1 2 或 1 2 3。"
+      continue
+    fi
+    sel_fmts=()
+    for ftok in $fparsed; do
+      case "$ftok" in
+        1) sel_fmts+=("flclash") ;;
+        2) sel_fmts+=("v2ray") ;;
+        3) sel_fmts+=("singbox") ;;
+      esac
+    done
+    sub_formats="$(printf '%s\n' "${sel_fmts[@]}" | "$JQ_BIN" -R . | "$JQ_BIN" -s .)"
+    break
   done
-  sub_formats="$(printf '%s\n' "${sel_fmts[@]}" | "$JQ_BIN" -R . | "$JQ_BIN" -s .)"
-  break
-done
+fi
 
 # 生成凭据与初始配置
 echo ""
@@ -486,23 +501,30 @@ sb_write_singbox_service
 sb_apply_config || sb_warn "sing-box 首次启动未成功，请进入面板 [6] 查看日志排查。"
 sb_render_subscriptions || true
 
-# ---- [5/5] 推荐插件（按需安装，严格空格隔开多选） ----
+# 若在 [4/5] 选择了「内置直链」，自动安装并初始化 sub-httpd 插件
+if [[ "$want_sub_httpd" -eq 1 ]]; then
+  echo ""
+  sb_info "正在为您安装并配置「订阅直链」插件..."
+  sb_plugin_install_official "sub-httpd" || true
+  sb_render_subscriptions || true
+fi
+
+# ---- [5/5] 推荐扩展插件（按需安装，严格空格隔开多选） ----
 echo ""
-printf '%s[5/5] 推荐插件（按需安装，直接回车跳过）%s\n' "$BOLD" "$R"
-_inst_row "1" "订阅直链"  "无域名时提供整份订阅链接与扫码（常驻或 5 分钟临时）"
-_inst_row "2" "Argo 隧道" "提供 443 加密节点与优选 IP（需 Cloudflare 固定隧道）"
-_inst_row "3" "赛风/WARP" "启动多国免费赛风 / WARP 本地代理，提供干净外网出口"
-_inst_row "4" "快捷分流"  "一键将 AI / 流媒体 / 防送中 / 禁 BT 导流至本地出口"
+printf '%s[5/5] 推荐扩展插件（按需安装，直接回车跳过）%s\n' "$BOLD" "$R"
+_inst_row "1" "Argo 隧道" "提供 443 加密节点与优选 IP（需 Cloudflare 固定隧道）"
+_inst_row "2" "赛风/WARP" "启动多国免费赛风 / WARP 本地代理，提供干净外网出口"
+_inst_row "3" "快捷分流"  "一键将 AI / 流媒体 / 防送中 / 禁 BT 导流至本地出口"
 
 pl_parsed=""
 while true; do
-  read -r -p "请输入编号（多选用空格隔开，如 1 3 或 1 2 3 4，回车跳过）: " pl_pick || pl_pick=""
+  read -r -p "请输入编号（多选用空格隔开，如 1 2 或 1 2 3，回车跳过）: " pl_pick || pl_pick=""
   pl_pick="$(_sb_trim "$pl_pick")"
   [[ -z "$pl_pick" ]] && break
-  if pl_parsed="$(_sb_parse_space_nums 4 "$pl_pick")"; then
+  if pl_parsed="$(_sb_parse_space_nums 3 "$pl_pick")"; then
     break
   fi
-  sb_warn "格式无效，多选请用空格隔开编号（1~4），例如：1 3 或 1 2 3 4。"
+  sb_warn "格式无效，多选请用空格隔开编号（1~3），例如：1 2 或 1 2 3。"
 done
 
 installed_any_pl=0
@@ -510,10 +532,9 @@ if [[ -n "$pl_parsed" ]]; then
   for ptok in $pl_parsed; do
     pid=""
     case "$ptok" in
-      1) pid="sub-httpd" ;;
-      2) pid="argo" ;;
-      3) pid="vwarp" ;;
-      4) pid="route-preset" ;;
+      1) pid="argo" ;;
+      2) pid="vwarp" ;;
+      3) pid="route-preset" ;;
     esac
     sb_plugin_install_official "$pid" || true
     installed_any_pl=1

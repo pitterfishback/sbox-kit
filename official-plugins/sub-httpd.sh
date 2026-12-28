@@ -217,7 +217,7 @@ _sh_start_temp() {
   tok="$(sb_get '.subscription.token' '')"
   sdir="$(sb_sub_dir_current 2>/dev/null || true)"
   sb_ok "临时订阅直链已开启（将在 ${mins} 分钟后自动关闭并释放端口 ${port}）"
-  [[ -f "$sdir/clmi.yaml" ]] && printf '  Mihomo/Clash : %s/%s/clmi.yaml\n' "$url" "$tok"
+  [[ -f "$sdir/clmi.yaml" ]] && printf '  Clash 订阅   : %s/%s/clmi.yaml\n' "$url" "$tok"
   [[ -f "$sdir/sub.txt" ]]   && printf '  通用链接订阅 : %s/%s/sub.txt\n' "$url" "$tok"
   [[ -f "$sdir/sbox.json" ]] && printf '  sing-box 原生: %s/%s/sbox.json\n' "$url" "$tok"
   sb_firewall_hint 1 || true
@@ -239,7 +239,7 @@ _sh_print_urls() {
   fi
   echo ""
   if [[ -f "$sdir/clmi.yaml" ]]; then
-    printf '  Mihomo/Clash : %s/%s/clmi.yaml\n' "$url" "$tok"
+    printf '  Clash 订阅   : %s/%s/clmi.yaml\n' "$url" "$tok"
   fi
   if [[ -f "$sdir/sub.txt" ]]; then
     printf '  通用链接订阅 : %s/%s/sub.txt\n' "$url" "$tok"
