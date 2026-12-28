@@ -243,6 +243,9 @@ _sb_official_detail() {
     route-preset)
       echo "一键勾选将 AI（OpenAI/Claude/Gemini）、流媒体（Netflix/Disney+/TikTok）、Google 防送中、屏蔽 BT 或自定义域名分流至本地代理或 IPv4，免手写规则。"
       ;;
+    bbr-tune)
+      echo "通过独立 sysctl 文件安全开启 BBR + FQ / FQ_CODEL 队列算法，提升跨国 TCP/UDP 传输速度，不改写系统原有 sysctl.conf，卸载即无痕还原。"
+      ;;
     *)
       echo "推荐扩展插件"
       ;;
@@ -526,6 +529,7 @@ sb_plugin_manager_menu() {
     "argo:Argo 隧道与优选管理"
     "vwarp:赛风出口 / 可选 WARP"
     "route-preset:AI 与流媒体快捷分流"
+    "bbr-tune:BBR + FQ 网络加速"
   )
   while true; do
     echo ""
@@ -533,12 +537,22 @@ sb_plugin_manager_menu() {
     printf '                    🧩 插件管理\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '  %s【推荐插件】%s (%s)\n' "$BOLD" "$R" "$SBOX_PLUGINS_OFFICIAL"
-    local idx=1 item pid pdesc st dw sp
+    local idx=1 item pid pdesc st extra_st dw sp
     for item in "${official_catalog[@]}"; do
       pid="${item%%:*}"; pdesc="${item#*:}"
+      extra_st=""
       if [[ -f "$SBOX_PLUGINS_OFFICIAL/${pid}.sh" ]]; then
         if sb_plugin_is_enabled "$pid" official; then
-          st="${GREEN}已启用${R}"
+          _sb_plugin_load "$SBOX_PLUGINS_OFFICIAL/${pid}.sh"
+          if declare -F plugin_status >/dev/null 2>&1; then
+            extra_st="$(plugin_status 2>/dev/null | head -n 1 || true)"
+          fi
+          _sb_plugin_reset
+          if [[ -n "$extra_st" ]]; then
+            st="${GREEN}已启用${R} · ${extra_st}"
+          else
+            st="${GREEN}已启用${R}"
+          fi
         else
           st="${YELLOW}已安装(停用)${R}"
         fi
@@ -546,8 +560,8 @@ sb_plugin_manager_menu() {
         st="${DIM}未安装${R}"
       fi
       dw="$(_sb_display_width "$pdesc")"
-      sp=$((24 - dw)); [[ "$sp" -lt 2 ]] && sp=2
-      printf '    [%d] %-12s %s%*s%s\n' "$idx" "$pid" "$pdesc" "$sp" "" "$st"
+      sp=$((22 - dw)); [[ "$sp" -lt 2 ]] && sp=2
+      printf '    [%d] %-13s %s%*s%s\n' "$idx" "$pid" "$pdesc" "$sp" "" "$st"
       idx=$((idx + 1))
     done
 
@@ -610,10 +624,11 @@ sb_plugin_manager_menu() {
         sb_plugin_is_enabled "$pid" official && st_b="${GREEN}已启用${R}" || st_b="${YELLOW}已停用${R}"
         [[ -n "$eff_k" ]] && key_desc="主菜单按 [${eff_k}] 一步直达" || key_desc="已从主菜单隐藏（可自定义恢复）"
         _sb_print_plugin_card "$pid" "$pnm" "推荐插件" "$st_b" "${pdesc:-$(_sb_official_detail "$pid")}" "$key_desc" "$pf"
-        printf '  [1] 进入插件菜单  [2] 启用/禁用  [3] 自定义快捷键  [4] 一键卸载  [0] 返回\n'
+        printf '  [1] 进入插件菜单(默认)  [2] 启用/禁用  [3] 自定义快捷键  [4] 一键卸载  [0] 返回\n'
         local act=""
-        read -r -p "请选择 [0-4, 回车返回]: " act || continue
+        read -r -p "请选择 [0-4, 回车默认进入菜单]: " act || continue
         act="$(_sb_trim "$act")"
+        [[ -z "$act" ]] && act="1"
         case "$act" in
           1) sb_plugin_run_menu_by_file "$pf" || true ;;
           2) sb_plugin_toggle "$pid" official && (sb_sync_all || true) ;;
@@ -626,6 +641,7 @@ sb_plugin_manager_menu() {
               sb_sync_all || true
             fi
             ;;
+          0) ;;
         esac
       fi
     elif [[ "$sel" =~ ^c([0-9]+)$ ]]; then

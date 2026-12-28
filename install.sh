@@ -86,7 +86,7 @@ for mod in common.sh plugin.sh config.sh sub.sh upgrade.sh; do
 done
 
 # 缓存推荐插件脚本供按需安装，绝不默认启用
-for pl in sub-httpd.sh argo.sh vwarp.sh route-preset.sh; do
+for pl in sub-httpd.sh argo.sh vwarp.sh route-preset.sh bbr-tune.sh; do
   fetch_file "official-plugins/${pl}" "${SBOX_CORE_DIR}/official-plugins-cache/${pl}" 644 || true
 done
 
@@ -177,7 +177,7 @@ _inst_ask_nat_ports() {
   printf -v "$ext_var" '%s' "$p_ext"
 }
 
-# 安装完成后直观输出订阅链接/单节点链接 + 终端高清二维码
+# 安装完成后直观输出全部已选订阅链接 + 全部对应二维码（或全部单节点链接 + 主力二维码）
 _inst_show_share_result() {
   local sub_dir pub_url tok hosting
   sub_dir="$(sb_sub_dir_current 2>/dev/null || true)"
@@ -190,32 +190,40 @@ _inst_show_share_result() {
   printf '  %s【连接信息与扫码导入】%s\n' "$BOLD" "$R"
   printf '%s--------------------------------------------------------%s\n' "$CYAN" "$R"
 
-  local qr_title="" qr_payload=""
   if [[ -n "$pub_url" && -n "$tok" && "$hosting" != "none" ]]; then
-    local u_mi="" u_v2="" u_sb=""
+    local qr_titles=() qr_urls=()
     if [[ -f "$sub_dir/clmi.yaml" ]]; then
-      u_mi="${pub_url%/}/${tok}/clmi.yaml"
-      printf '  Clash 订阅        : %s\n' "$u_mi"
-      [[ -z "$qr_payload" ]] && { qr_title="Clash 整份订阅"; qr_payload="$u_mi"; }
+      qr_titles+=("Clash 订阅")
+      qr_urls+=("${pub_url%/}/${tok}/clmi.yaml")
     fi
     if [[ -f "$sub_dir/sub.txt" ]]; then
-      u_v2="${pub_url%/}/${tok}/sub.txt"
-      printf '  通用链接订阅      : %s\n' "$u_v2"
-      [[ -z "$qr_payload" ]] && { qr_title="通用链接整份订阅"; qr_payload="$u_v2"; }
+      qr_titles+=("通用链接订阅")
+      qr_urls+=("${pub_url%/}/${tok}/sub.txt")
     fi
     if [[ -f "$sub_dir/sbox.json" ]]; then
-      u_sb="${pub_url%/}/${tok}/sbox.json"
-      printf '  sing-box 原生订阅 : %s\n' "$u_sb"
-      [[ -z "$qr_payload" ]] && { qr_title="sing-box 原生整份订阅"; qr_payload="$u_sb"; }
+      qr_titles+=("sing-box 原生订阅")
+      qr_urls+=("${pub_url%/}/${tok}/sbox.json")
     fi
-    if [[ -n "$qr_payload" ]] && command -v qrencode >/dev/null 2>&1; then
-      echo ""
-      printf '  %s📱 手机代理软件直接扫下方二维码导入（%s）：%s\n' "$GREEN" "$qr_title" "$R"
-      qrencode -t ANSIUTF8 -m 1 "$qr_payload"
+
+    local total_q=${#qr_urls[@]} qi
+    if [[ "$total_q" -gt 0 ]]; then
+      for ((qi = 0; qi < total_q; qi++)); do
+        local dw sp
+        dw="$(_sb_display_width "${qr_titles[$qi]}")"
+        sp=$((18 - dw)); [[ "$sp" -lt 1 ]] && sp=1
+        printf '  %s%*s: %s\n' "${qr_titles[$qi]}" "$sp" "" "${qr_urls[$qi]}"
+      done
+
+      if command -v qrencode >/dev/null 2>&1; then
+        for ((qi = 0; qi < total_q; qi++)); do
+          echo ""
+          printf '  %s📱 [%d/%d] %s二维码：%s\n' "$GREEN" "$((qi + 1))" "$total_q" "${qr_titles[$qi]}" "$R"
+          qrencode -t ANSIUTF8 -m 1 "${qr_urls[$qi]}"
+        done
+      fi
     fi
-    printf '  %s提示：如需扫其他订阅格式或单个节点二维码，进入 sb -> [1] -> [6] 随时查看。%s\n' "$DIM" "$R"
+    printf '  %s提示：进入 sb 后主面板也会直接展示以上订阅链接；进阶插件可在 [4] 插件管理按需安装。%s\n' "$DIM" "$R"
   else
-    # 无公网订阅托管时：直接展示全部单节点链接 + 主力节点二维码
     if [[ -s "$SBOX_DATA_DIR/links.txt" ]]; then
       printf '  %s全部单节点分享链接（可直接复制导入客户端）：%s\n' "$BOLD" "$R"
       sed 's/^/  /' "$SBOX_DATA_DIR/links.txt"
@@ -226,25 +234,21 @@ _inst_show_share_result() {
       if [[ -z "$first_ln" ]]; then
         first_nm="$nm"; first_ln="$ln"
       fi
-      # 优先推荐 VLESS-Reality 作为首扫主力节点
       if [[ -z "$pref_ln" && "$ln" == vless://* ]]; then
         pref_nm="$nm"; pref_ln="$ln"
       fi
     done < <(sb_render_named_links "$SBOX_DATA_DIR/rendered-nodes.json" 2>/dev/null || true)
 
-    qr_title="${pref_nm:-$first_nm}"
-    qr_payload="${pref_ln:-$first_ln}"
+    local qr_title="${pref_nm:-$first_nm}" qr_payload="${pref_ln:-$first_ln}"
     if [[ -n "$qr_payload" ]] && command -v qrencode >/dev/null 2>&1; then
       echo ""
       printf '  %s📱 主力节点二维码（%s，手机客户端扫码即连）：%s\n' "$GREEN" "$qr_title" "$R"
       qrencode -t ANSIUTF8 -m 1 "$qr_payload"
     fi
     if [[ -f "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh" ]] && sb_plugin_is_enabled sub-httpd official; then
-      printf '  %s提示：订阅直链当前为临时模式，进入 sb 后按 [s] 即可随时开启 5 分钟整份订阅链接。%s\n' "$DIM" "$R"
-    elif [[ -f "$sub_dir/clmi.yaml" || -f "$sub_dir/sub.txt" || -f "$sub_dir/sbox.json" ]]; then
-      printf '  %s提示：订阅文件已生成至 %s，可在 sb -> [1] -> [4] 查看 Caddy 托管示例，或在 [4] 插件管理启用「订阅直链」。%s\n' "$DIM" "$sub_dir" "$R"
+      printf '  %s提示：订阅直链当前为临时模式，进入 sb -> [4] 插件管理（或按 s）即可临时开启 5 分钟整份订阅链接。%s\n' "$DIM" "$R"
     else
-      printf '  %s提示：进入 sb -> [1] -> [6] 可扫全部节点二维码；日后如需整份订阅链接，可在 [4] 插件管理启用「订阅直链」。%s\n' "$DIM" "$R"
+      printf '  %s提示：进入 sb -> [1] -> [6] 可扫全部节点二维码；如需整份订阅链接或 Argo/赛风/BBR，进 [4] 插件管理按需安装。%s\n' "$DIM" "$R"
     fi
   fi
 }
@@ -280,16 +284,16 @@ if [[ -f "$SBOX_PROFILE" ]]; then
   exit 0
 fi
 
-# 5. 全新交互式安装向导（风格与主面板完全统一）
+# 5. 极简 4 步交互式安装向导（风格与主面板完全统一）
 echo ""
 printf '%s========================================================%s\n' "$CYAN" "$R"
 printf '             🚀 欢迎安装 sbox-kit v%s\n' "$SBOX_VERSION"
 printf '%s========================================================%s\n' "$CYAN" "$R"
-printf '  一路回车即可按默认配置完成安装，所有参数日后都能在 sb 面板修改。\n'
+printf '  一路回车即可按默认配置完成安装，所有参数与进阶插件日后都能在 sb 面板管理。\n'
 
-# ---- [1/5] 选择安装模式 ----
+# ---- [1/4] 选择安装模式 ----
 echo ""
-printf '%s[1/5] 选择安装模式%s\n' "$BOLD" "$R"
+printf '%s[1/4] 选择安装模式%s\n' "$BOLD" "$R"
 _inst_row "1" "全量模式" "VLESS-Reality · Hy2 · TUIC5 · AnyTLS · VMess（默认）"
 _inst_row "2" "极简模式" "VLESS-Reality · Hy2 · VMess（适合低配 / NAT 小鸡）"
 _inst_row "3" "自定义"   "5 种协议逐项自由开关"
@@ -327,9 +331,9 @@ elif [[ "$preset" == "3" ]]; then
   fi
 fi
 
-# ---- [2/5] 分配节点端口 ----
+# ---- [2/4] 分配节点端口 ----
 echo ""
-printf '%s[2/5] 分配节点端口%s\n' "$BOLD" "$R"
+printf '%s[2/4] 分配节点端口%s\n' "$BOLD" "$R"
 
 # 无论当前是否启用，先为 5 种协议全部预分配互不冲突的高位随机端口（以后随时启用无需重配）
 p_vl="$(sb_rand_port)"
@@ -373,14 +377,13 @@ if [[ ${#assigned_list[@]} -gt 0 ]]; then
   sb_ok "已分配端口：${joined_p}"
 fi
 
-# ---- [3/5] 选择节点地址模式（自动探测本机公网 IPv4 / IPv6） ----
+# ---- [3/4] 选择节点地址模式（自动探测本机公网 IPv4 / IPv6） ----
 echo ""
 det_v4="$(sb_detect_ip4)"
 det_v6="$(sb_detect_ip6)"
 v4_tag="${DIM}未检测到${R}"; [[ -n "$det_v4" ]] && v4_tag="${GREEN}可用${R}"
 v6_tag="${DIM}未检测到${R}"; [[ -n "$det_v6" ]] && v6_tag="${GREEN}可用${R}"
 
-# 默认仅 IPv4；若是纯 IPv6 小鸡（无公网 IPv4 但有 IPv6），自动把默认项切为 2（仅 IPv6）
 def_stack="1"
 v4_def_txt="，默认"
 v6_def_txt=""
@@ -390,7 +393,7 @@ if [[ -z "$det_v4" && -n "$det_v6" ]]; then
   v6_def_txt="，当前仅V6默认"
 fi
 
-printf '%s[3/5] 选择节点地址模式%s（本机检测：IPv4 %s · IPv6 %s）\n' "$BOLD" "$R" "$v4_tag" "$v6_tag"
+printf '%s[3/4] 选择节点地址模式%s（本机检测：IPv4 %s · IPv6 %s）\n' "$BOLD" "$R" "$v4_tag" "$v6_tag"
 _inst_row "1" "仅 IPv4"  "只生成 IPv4 节点（兼容性最好${v4_def_txt}）"
 _inst_row "2" "仅 IPv6"  "只生成 IPv6 节点（直连通常更快${v6_def_txt}）"
 _inst_row "3" "双栈输出" "同时生成 IPv4 + IPv6 两套节点"
@@ -406,20 +409,19 @@ case "$smode" in
   3) node_stack="dual";    dual_stack="true"  ;;
 esac
 
-# ---- [4/5] 订阅输出方式（节点均会自动生成，按需选整份订阅托管或单节点直连） ----
+# ---- [4/4] 订阅输出方式（节点均会自动生成，按需选整份订阅直链或单节点链接） ----
 echo ""
-printf '%s[4/5] 订阅输出方式%s（节点均会自动生成，按需选导入方式）\n' "$BOLD" "$R"
-_inst_row "1" "内置直链"   "自动安装「订阅直链」插件，生成整份订阅链接与二维码（默认）"
-_inst_row "2" "仅生文件"   "仅本地生成订阅文件，供已有 Caddy/Nginx 托管（不装直链插件）"
-_inst_row "3" "单节点链接" "不生成整份订阅，装完直接打印单节点链接与二维码（0 额外进程）"
-read -r -p "请选择 [1-3，回车默认 1]: " sub_mode || sub_mode="1"
+printf '%s[4/4] 订阅输出方式%s（节点均会自动生成，按需选导入方式）\n' "$BOLD" "$R"
+_inst_row "1" "内置直链"   "自动安装「订阅直链」插件，输出整份订阅链接与二维码（默认）"
+_inst_row "2" "单节点链接" "不生成整份订阅，装完直接打印单节点链接与二维码（0 额外进程）"
+read -r -p "请选择 [1-2，回车默认 1]: " sub_mode || sub_mode="1"
 sub_mode="$(_sb_trim "${sub_mode:-1}")"
-[[ "$sub_mode" =~ ^[1-3]$ ]] || sub_mode="1"
+[[ "$sub_mode" =~ ^[1-2]$ ]] || sub_mode="1"
 
 want_sub_httpd=0
 sub_formats='[]'
-if [[ "$sub_mode" == "1" || "$sub_mode" == "2" ]]; then
-  [[ "$sub_mode" == "1" ]] && want_sub_httpd=1
+if [[ "$sub_mode" == "1" ]]; then
+  want_sub_httpd=1
   echo ""
   printf '  %s选择订阅格式（多选用空格隔开，回车默认 1）%s\n' "$BOLD" "$R"
   _inst_row "1" "Clash"    "clmi.yaml（FlClash / Clash Verge / Stash）"
@@ -501,74 +503,33 @@ sb_write_singbox_service
 sb_apply_config || sb_warn "sing-box 首次启动未成功，请进入面板 [6] 查看日志排查。"
 sb_render_subscriptions || true
 
-# 若在 [4/5] 选择了「内置直链」，自动安装并初始化 sub-httpd 插件
+# 若在 [4/4] 选择了「内置直链」，自动安装并启动订阅直链插件
 if [[ "$want_sub_httpd" -eq 1 ]]; then
   echo ""
-  sb_info "正在为您安装并配置「订阅直链」插件..."
+  sb_info "正在自动安装并配置「订阅直链」插件..."
   sb_plugin_install_official "sub-httpd" || true
   sb_render_subscriptions || true
 fi
 
-# ---- [5/5] 推荐扩展插件（按需安装，严格空格隔开多选） ----
-echo ""
-printf '%s[5/5] 推荐扩展插件（按需安装，直接回车跳过）%s\n' "$BOLD" "$R"
-_inst_row "1" "Argo 隧道" "提供 443 加密节点与优选 IP（需 Cloudflare 固定隧道）"
-_inst_row "2" "赛风/WARP" "启动多国免费赛风 / WARP 本地代理，提供干净外网出口"
-_inst_row "3" "快捷分流"  "一键将 AI / 流媒体 / 防送中 / 禁 BT 导流至本地出口"
-
-pl_parsed=""
-while true; do
-  read -r -p "请输入编号（多选用空格隔开，如 1 2 或 1 2 3，回车跳过）: " pl_pick || pl_pick=""
-  pl_pick="$(_sb_trim "$pl_pick")"
-  [[ -z "$pl_pick" ]] && break
-  if pl_parsed="$(_sb_parse_space_nums 3 "$pl_pick")"; then
-    break
-  fi
-  sb_warn "格式无效，多选请用空格隔开编号（1~3），例如：1 2 或 1 2 3。"
-done
-
-installed_any_pl=0
-if [[ -n "$pl_parsed" ]]; then
-  for ptok in $pl_parsed; do
-    pid=""
-    case "$ptok" in
-      1) pid="argo" ;;
-      2) pid="vwarp" ;;
-      3) pid="route-preset" ;;
-    esac
-    sb_plugin_install_official "$pid" || true
-    installed_any_pl=1
-  done
-  if [[ "$installed_any_pl" -eq 1 ]]; then
-    sb_apply_config || true
-    sb_render_subscriptions || true
-  fi
-fi
-
-# 若启用了 VMess 且未安装/配置 Argo，给出温和明文提示
+# 若启用了 VMess 且未启用 Argo，给出温和明文提示
 if [[ "$(sb_get '.protocols.vmess.enabled' 'false')" == "true" ]]; then
-  if ! ([[ -f "$SBOX_PLUGINS_OFFICIAL/argo.sh" ]] && sb_plugin_is_enabled argo official && [[ -s "$SBOX_DATA_DIR/argo.json" ]]); then
-    echo ""
-    sb_warn "提示：当前 VMess 为无 TLS 基础模式，适合套 CDN 回源或搭配 Argo 插件使用，不建议长期裸 IP 明文直连。"
-  fi
+  echo ""
+  sb_warn "提示：当前 VMess 为无 TLS 基础模式，适合套 CDN 回源或稍后在 [4] 插件管理开启 Argo 隧道使用，不建议长期裸 IP 明文直连。"
 fi
 
-# 安装完成总览 + 防火墙一键放行询问 + 直接打印连接地址与二维码
+# 安装完成总览 + 防火墙一键放行询问 + 全部订阅/节点二维码展示
 echo ""
 printf '%s========================================================%s\n' "$GREEN" "$R"
 printf '                ✓ sbox-kit 安装完成！\n'
 printf '%s========================================================%s\n' "$GREEN" "$R"
 printf '  sing-box 状态 : %s (%s)\n' "$(sb_service_badge sing-box)" "$(sb_singbox_current_ver)"
 printf '  节点地址模式  : %s\n' "$(case "$node_stack" in v4_only) echo '仅 IPv4';; v6_only) echo '仅 IPv6';; *) echo '双栈 (IPv4 + IPv6)';; esac)"
-printf '  订阅输出目录  : %s\n' "$(sb_sub_dir_current 2>/dev/null || echo '未生成')"
-printf '  日常快捷命令  : sb (主面板)  |  sb --sync (同步)  |  sb --uninstall (彻底卸载)\n'
+printf '  日常快捷命令  : sb (控制面板)  |  sb --sync (同步)  |  sb --uninstall (彻底卸载)\n'
 sb_firewall_hint 1 || true
 _inst_show_share_result || true
 
 if [[ -t 0 ]]; then
   echo ""
-  read -r -p "是否立即打开 sb 控制面板? [Y/n]: " open_sb || open_sb="n"
-  if [[ -z "$open_sb" || "$(_sb_trim "$open_sb")" =~ ^[Yy]$ ]]; then
-    exec "${SBOX_BIN_DIR}/sb"
-  fi
+  read -r -p "${CYAN}扫码完成后，按回车直接进入 sb 控制面板（按 Ctrl+C 退出）...${R}" _ || exit 0
+  exec "${SBOX_BIN_DIR}/sb"
 fi

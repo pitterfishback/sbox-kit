@@ -51,4 +51,5 @@ bash ./install.sh --offline-src /path/to/sbox-kit
   - `argo`（`[a]` Argo 隧道与一键换优选 IP）
   - `vwarp`（`[v]` 赛风多国出口 / WARP 本地服务）
   - `route-preset`（`[r]` 一键分流 AI / 流媒体 / Google 防送中 / 屏蔽 BT / 自定义域名）
+  - `bbr-tune`（`[b]` BBR + FQ / FQ_CODEL 独立网络加速，不改原 sysctl.conf，卸载无痕还原）
 - **自定义插件**：将 `.sh` 放入 `/etc/sbox-kit/plugins/custom/` 即可生效，仓库 `official-plugins/examples/` 提供开箱即用示例。
