@@ -101,14 +101,26 @@ sb_plugins_run_upgrades() {
   _sb_plugin_reset
 }
 
+# 解析插件最终生效快捷键：优先读 profile.json 中用户自定义覆盖 (.plugins.keys.<id>)，其次用插件默认 PLUGIN_KEY
+sb_plugin_effective_key() {
+  local pid="$1" default_key="${2:-}"
+  local override
+  override="$("$JQ_BIN" -r --arg id "$pid" 'if (.plugins.keys // {}) | has($id) then .plugins.keys[$id] else "__UNSET__" end' "$SBOX_PROFILE" 2>/dev/null || echo "__UNSET__")"
+  if [[ "$override" == "__UNSET__" ]]; then
+    printf '%s' "$default_key" | tr '[:upper:]' '[:lower:]'
+  else
+    printf '%s' "$override" | tr '[:upper:]' '[:lower:]'
+  fi
+}
+
 # 收集主菜单已启插件快捷项：输出格式 "KEY|ID|NAME|STATUS|FILE"
 sb_plugins_menu_entries() {
   local f used_keys=" " key st
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
     _sb_plugin_load "$f"
-    if [[ -n "$PLUGIN_KEY" ]] && declare -F plugin_menu >/dev/null 2>&1; then
-      key="$(printf '%s' "$PLUGIN_KEY" | tr '[:upper:]' '[:lower:]')"
+    if declare -F plugin_menu >/dev/null 2>&1; then
+      key="$(sb_plugin_effective_key "$PLUGIN_ID" "$PLUGIN_KEY")"
       if [[ "$key" =~ ^[a-z]$ && "$used_keys" != *" $key "* ]]; then
         used_keys="${used_keys}${key} "
         st=""
@@ -120,6 +132,43 @@ sb_plugins_menu_entries() {
     fi
   done < <(sb_plugins_list_enabled)
   _sb_plugin_reset
+}
+
+sb_plugin_set_key_menu() {
+  local pid="$1" def_key="${2:-}"
+  local cur_key
+  cur_key="$(sb_plugin_effective_key "$pid" "$def_key")"
+  printf '  当前主菜单快捷键: %s  (默认: %s)\n' "${cur_key:-无/隐藏}" "${def_key:-无}"
+  local nk=""
+  read -r -p "输入新的单字母快捷键 [a-z]（输入 - 隐藏，输入 reset 恢复默认，回车取消）: " nk || return 0
+  nk="$(_sb_trim "$nk" | tr '[:upper:]' '[:lower:]')"
+  [[ -n "$nk" ]] || return 0
+  if [[ "$nk" == "reset" ]]; then
+    sb_set ".plugins.keys = ((.plugins.keys // {}) | del(.\"${pid}\"))"
+    sb_ok "已恢复 [${pid}] 默认快捷键 (${def_key:-无})"
+    return 0
+  fi
+  if [[ "$nk" == "-" || "$nk" == "none" ]]; then
+    sb_set ".plugins.keys = ((.plugins.keys // {}) + {\"${pid}\": \"\"})"
+    sb_ok "已将 [${pid}] 从主菜单快捷区隐藏（插件仍保持运行）"
+    return 0
+  fi
+  if [[ ! "$nk" =~ ^[a-z]$ ]]; then
+    sb_err "快捷键必须为单个英文字母 (a-z)"
+    return 1
+  fi
+  # 检查是否与其它已启插件撞键
+  local line k id nm st f
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    IFS='|' read -r k id nm st f <<< "$line"
+    if [[ "$k" == "$nk" && "$id" != "$pid" ]]; then
+      sb_err "快捷键 [${nk}] 已被插件 [${nm} (${id})] 占用，请换一个字母！"
+      return 1
+    fi
+  done < <(sb_plugins_menu_entries)
+  sb_set ".plugins.keys = ((.plugins.keys // {}) + {\"${pid}\": \"${nk}\"})"
+  sb_ok "已将 [${pid}] 主菜单快捷键修改为 [${nk}]（升级插件不覆盖）"
 }
 
 sb_plugin_run_menu_by_file() {
@@ -381,7 +430,7 @@ sb_plugin_manager_menu() {
     done
     shopt -u nullglob
     if [[ ${#custom_files[@]} -eq 0 ]]; then
-      printf '    %s(暂无自定义插件，输入 + 可直接导入或生成模板)%s\n' "$DIM" "$R"
+      printf '    %s(暂无自定义插件，输入 add 可直接导入或生成模板)%s\n' "$DIM" "$R"
     else
       local cidx=1
       for f in "${custom_files[@]}"; do
@@ -400,13 +449,14 @@ sb_plugin_manager_menu() {
     fi
 
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    printf '  %s[+]%s 新增自定义插件 (URL 拉取 / 本地导入 / 生成模板)\n' "$GREEN" "$R"
-    printf '  输入 [1-%d] 管官方插件 / [c1..] 管自定义插件 / [+] 新增 / [0] 返回\n' "${#official_catalog[@]}"
+    printf '  %s[add]%s 新增自定义插件 (URL 拉取 / 本地导入 / 生成模板)\n' "$GREEN" "$R"
+    printf '  输入 [1-%d] 管官方插件 / [c1..] 管自定义插件 / [add] 新增 / [0] 返回\n' "${#official_catalog[@]}"
     local sel=""
-    read -r -p "请选择: " sel || return 0
+    read -r -p "请选择 [回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel" | tr '[:upper:]' '[:lower:]')"
     [[ "$sel" == "0" || -z "$sel" ]] && return 0
 
-    if [[ "$sel" == "+" || "$sel" == "n" || "$sel" == "N" ]]; then
+    if [[ "$sel" == "add" || "$sel" == "new" || "$sel" == "n" ]]; then
       sb_plugin_add_custom_menu
     elif [[ "$sel" =~ ^[1-9]$ && "$sel" -le "${#official_catalog[@]}" ]]; then
       item="${official_catalog[$((sel - 1))]}"
@@ -415,34 +465,41 @@ sb_plugin_manager_menu() {
         read -r -p "确认安装官方插件 [${pid}]? [Y/n]: " yn || continue
         [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]] && sb_plugin_install_official "$pid" && sb_sync_all
       else
-        printf '  [1] 进入插件菜单  [2] 启用/禁用  [3] 彻底卸载  [0] 取消\n'
+        _sb_plugin_load "$SBOX_PLUGINS_OFFICIAL/${pid}.sh"
+        local def_k="$PLUGIN_KEY"
+        _sb_plugin_reset
+        printf '  [1] 进入插件菜单  [2] 启用/禁用  [3] 自定义快捷键  [4] 彻底卸载  [0] 取消\n'
         local act=""
         read -r -p "操作: " act || continue
+        act="$(_sb_trim "$act")"
         case "$act" in
           1) sb_plugin_run_menu_by_file "$SBOX_PLUGINS_OFFICIAL/${pid}.sh" ;;
           2) sb_plugin_toggle "$pid" official && sb_sync_all ;;
-          3) read -r -p "确认卸载 [${pid}]? [y/N]: " yn && [[ "$yn" =~ ^[Yy]$ ]] && sb_plugin_uninstall_official "$pid" && sb_sync_all ;;
+          3) sb_plugin_set_key_menu "$pid" "$def_k" ;;
+          4) read -r -p "确认卸载 [${pid}]? [y/N]: " yn && [[ "$yn" =~ ^[Yy]$ ]] && sb_plugin_uninstall_official "$pid" && sb_sync_all ;;
         esac
       fi
-    elif [[ "$sel" =~ ^[Cc]([0-9]+)$ ]]; then
+    elif [[ "$sel" =~ ^c([0-9]+)$ ]]; then
       local ci="${BASH_REMATCH[1]}"
       if [[ "$ci" -ge 1 && "$ci" -le "${#custom_files[@]}" ]]; then
         f="${custom_files[$((ci - 1))]}"
         _sb_plugin_load "$f"
-        local cid="$PLUGIN_ID" has_menu=0
+        local cid="$PLUGIN_ID" def_k="$PLUGIN_KEY" has_menu=0
         declare -F plugin_menu >/dev/null 2>&1 && has_menu=1
         _sb_plugin_reset
         if [[ "$has_menu" -eq 1 ]]; then
-          printf '  [1] 打开插件菜单  [2] 启用/禁用  [3] 编辑源码  [4] 删除插件  [0] 取消\n'
+          printf '  [1] 打开菜单  [2] 启用/禁用  [3] 自定义快捷键  [4] 编辑源码  [5] 删除插件  [0] 取消\n'
         else
-          printf '  [2] 启用/禁用  [3] 编辑源码  [4] 删除插件  [0] 取消\n'
+          printf '  [2] 启用/禁用  [4] 编辑源码  [5] 删除插件  [0] 取消\n'
         fi
         local act=""
         read -r -p "操作: " act || continue
+        act="$(_sb_trim "$act")"
         case "$act" in
           1) [[ "$has_menu" -eq 1 ]] && sb_plugin_run_menu_by_file "$f" ;;
           2) sb_plugin_toggle "$cid" custom && sb_sync_all ;;
-          3)
+          3) [[ "$has_menu" -eq 1 ]] && sb_plugin_set_key_menu "$cid" "$def_k" ;;
+          4)
             local ed="${EDITOR:-$(command -v nano 2>/dev/null || command -v vi 2>/dev/null || true)}"
             if [[ -n "$ed" ]]; then
               "$ed" "$f" || true
@@ -451,11 +508,11 @@ sb_plugin_manager_menu() {
               sb_warn "未找到 nano/vi 编辑器，文件位于: $f"
             fi
             ;;
-          4)
+          5)
             read -r -p "确认永久删除自定义插件 [${cid}]? [y/N]: " yn || continue
             if [[ "$yn" =~ ^[Yy]$ ]]; then
               rm -f "$f"
-              sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${cid}\"])"
+              sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${cid}\"]) | .plugins.keys = ((.plugins.keys // {}) | del(.\"${cid}\"))"
               sb_ok "已删除自定义插件: ${cid}"
               sb_sync_all
             fi
@@ -463,7 +520,7 @@ sb_plugin_manager_menu() {
         esac
       fi
     else
-      sb_warn "无效输入。"
+      sb_warn "无效输入: $sel"
     fi
   done
 }

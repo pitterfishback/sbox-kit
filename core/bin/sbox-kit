@@ -92,7 +92,7 @@ _sb_pause() {
 
 _sb_menu_row() {
   local key="$1" color="$2" title="$3" desc="$4"
-  local pad_len=14 disp_w spaces
+  local pad_len=12 disp_w spaces
   disp_w="$(_sb_display_width "$title")"
   spaces=$((pad_len - disp_w))
   [[ "$spaces" -lt 2 ]] && spaces=2
@@ -139,7 +139,7 @@ menu_nodes_and_sub() {
     hosting="$(sb_get '.subscription.hosting' 'none')"
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '                   📡 节点与订阅\n'
+    printf '                   📡 节点订阅\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '  当前订阅格式 : %s\n' "$(_sb_sub_summary_text)"
     printf '  节点地址模式 : %s\n' "$(_sb_node_stack_label)"
@@ -242,7 +242,7 @@ menu_protocols() {
     is_nat="$(sb_get '.host.is_nat' 'false')"
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '                   🔧 协议与参数\n'
+    printf '                   🔧 协议参数\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
     local p en port ext
     for p in vless hy2 tuic5 anytls vmess; do
@@ -371,7 +371,7 @@ menu_diagnostics() {
   while true; do
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '                   🩺 检测与体检\n'
+    printf '                   🩺 网络体检\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '  全局出站策略 : %s\n' "$(_sb_outbound_strategy_label)"
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
@@ -429,7 +429,7 @@ menu_maintenance() {
   while true; do
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '                   🛠️  服务与维护\n'
+    printf '                   🛠️  服务维护\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '  sing-box 服务 : %s\n' "$(sb_service_badge sing-box)"
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
@@ -519,12 +519,12 @@ run_main_menu() {
     printf '  已启协议   : %s\n' "$(_sb_enabled_protos_text)"
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
     printf '  %s【核心管理】%s\n' "$BOLD" "$R"
-    _sb_menu_row "1" "$CYAN" "节点与订阅" "看链接与订阅 / 刷新订阅 / 选格式与托管"
-    _sb_menu_row "2" "$CYAN" "协议与参数" "增删 5 协议 / 改端口(NAT) / UUID·SNI / 证书"
-    _sb_menu_row "3" "$CYAN" "内核升级"   "官方源校验并带回滚升级 sing-box 与插件内核"
-    _sb_menu_row "4" "$CYAN" "插件管理"   "开关官方插件 / 新增·管理自定义插件"
-    _sb_menu_row "5" "$CYAN" "检测与体检" "节点测速 / 送中检测 / 出站 IP 策略"
-    _sb_menu_row "6" "$CYAN" "服务与维护" "重启服务 / 看报错日志 / 备份配置 / 彻底卸载"
+    _sb_menu_row "1" "$CYAN" "节点订阅" "看链接与订阅 / 刷新订阅 / 选格式与托管"
+    _sb_menu_row "2" "$CYAN" "协议参数" "增删 5 协议 / 改端口(NAT) / UUID·SNI / 证书"
+    _sb_menu_row "3" "$CYAN" "内核升级" "官方源校验并带回滚升级 sing-box 与插件内核"
+    _sb_menu_row "4" "$CYAN" "插件管理" "开关官方插件 / 新增·管理自定义插件"
+    _sb_menu_row "5" "$CYAN" "网络体检" "节点测速 / 送中检测 / 出站 IP 策略"
+    _sb_menu_row "6" "$CYAN" "服务维护" "重启服务 / 看报错日志 / 备份配置 / 彻底卸载"
 
     local pkeys_hint=""
     if [[ ${#plugin_entries[@]} -gt 0 ]]; then
