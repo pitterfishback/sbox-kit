@@ -44,14 +44,13 @@ _nm_set() {
 
 plugin_status() {
   _nm_ensure_file
-  local en cnt srv
+  local en cnt
   en="$(_nm_get '.enabled' 'true')"
   cnt="$("$JQ_BIN" '(.nodes // []) | length' "$EXTRA_JSON" 2>/dev/null || echo 0)"
-  srv="$(_nm_get '.argo_server' '')"
   if [[ "$en" == "true" ]]; then
-    printf '%s已启 %s 节点%s%s\n' "$GREEN" "$cnt" "$R" "${srv:+ (优选: $srv)}"
+    printf '%s已启 %s 个外部节点%s\n' "$GREEN" "$cnt" "$R"
   else
-    printf '%s已隐藏 (%s 节点)%s\n' "$YELLOW" "$cnt" "$R"
+    printf '%s已隐藏 (%s 个外部节点)%s\n' "$YELLOW" "$cnt" "$R"
   fi
 }
 

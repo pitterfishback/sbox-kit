@@ -347,7 +347,7 @@ EOF
 }
 
 sb_plugin_manager_menu() {
-  local official_catalog=("argo:Argo 隧道与优选 IP" "node-merge:外部节点聚合 (sb2)" "vwarp:赛风 / WARP 出口服务")
+  local official_catalog=("argo:Argo 隧道与优选管理" "node-merge:外部节点聚合 (sb2)" "vwarp:赛风出口 / 可选 WARP")
   while true; do
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"

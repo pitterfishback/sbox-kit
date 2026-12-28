@@ -50,12 +50,19 @@ _sb_enabled_protos_text() {
 }
 
 _sb_sub_summary_text() {
-  local fmts host_mode
-  fmts="$("$JQ_BIN" -r '(.subscription.formats // []) | map(if .=="flclash" then "Mihomo/Clash" elif .=="v2ray" then "通用链接" elif .=="singbox" then "sing-box" else . end) | join(" / ")' "$SBOX_PROFILE" 2>/dev/null || true)"
+  local fmts host_mode pub_url pub_dom
+  fmts="$("$JQ_BIN" -r '(.subscription.formats // []) | map(if .=="flclash" then "Mihomo" elif .=="v2ray" then "通用链接" elif .=="singbox" then "sing-box" else . end) | join(" / ")' "$SBOX_PROFILE" 2>/dev/null || true)"
   host_mode="$(sb_get '.subscription.hosting' 'none')"
+  pub_url="$(sb_get '.subscription.public_url' '')"
+  pub_dom="${pub_url#https://}"
+  pub_dom="${pub_dom#http://}"
+  pub_dom="${pub_dom%%/*}"
   local hlabel="仅本地"
-  [[ "$host_mode" == "static_dir" ]] && hlabel="静态目录 (Caddy/Nginx)"
-  [[ "$host_mode" == "builtin" ]] && hlabel="直链插件"
+  if [[ "$host_mode" == "static_dir" ]]; then
+    [[ -n "$pub_dom" ]] && hlabel="静态托管 (${pub_dom})" || hlabel="静态托管"
+  elif [[ "$host_mode" == "builtin" ]]; then
+    hlabel="直链插件"
+  fi
   if [[ -z "$fmts" ]]; then
     echo "未启用 · ${hlabel}"
   else

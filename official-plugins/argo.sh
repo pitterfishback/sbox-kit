@@ -2,8 +2,8 @@
 # official-plugins/argo.sh - Cloudflare Argo 隧道与优选 IP 插件
 PLUGIN_API="1"
 PLUGIN_ID="argo"
-PLUGIN_NAME="Argo 优选 IP"
-PLUGIN_DESC="Cloudflare Argo 固定隧道与本机优选 IP 管理"
+PLUGIN_NAME="Argo 优选"
+PLUGIN_DESC="Cloudflare Argo 隧道与优选地址管理"
 PLUGIN_KEY="a"
 
 ARGO_BIN="${SBOX_BIN_DIR}/cloudflared"
@@ -223,13 +223,13 @@ plugin_menu() {
     pref="$(_argo_get '.prefer_ip')"
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '               ☁️  Argo 隧道与优选 IP 管理\n'
+    printf '                 ☁️  Argo 隧道与优选管理\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '  服务状态 : %s  (cloudflared %s)\n' "$(sb_service_badge argo)" "$(_argo_ver)"
     printf '  隧道域名 : %s\n' "${d:-未配置}"
     printf '  优选地址 : %s\n' "${pref:-未配置}"
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    printf '  [1] 更换本机 Argo 优选 IP / 域名（自动刷订阅）\n'
+    printf '  [1] 更换本机 Argo 优选地址 (IP / 域名，自动刷订阅)\n'
     printf '  [2] 恢复默认隧道域名 (%s)\n' "${d:-?}"
     printf '  [3] 配置 / 更换固定隧道域名与 Token\n'
     printf '  [4] 重启 argo 服务 / 查看最近日志\n'

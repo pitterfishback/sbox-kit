@@ -2,8 +2,8 @@
 # official-plugins/vwarp.sh - Vwarp 开源赛风多国出口 / WARP 本地 SOCKS5 服务插件
 PLUGIN_API="1"
 PLUGIN_ID="vwarp"
-PLUGIN_NAME="赛风 / WARP"
-PLUGIN_DESC="Vwarp 本地 SOCKS5 赛风多国出口 (如 JP) / WARP 服务"
+PLUGIN_NAME="赛风出口"
+PLUGIN_DESC="Vwarp 本地赛风多国出口 (如 JP) / 可选 WARP"
 PLUGIN_KEY="v"
 
 VWARP_BIN="${SBOX_BIN_DIR}/vwarp"
@@ -145,7 +145,7 @@ plugin_status() {
   cc="$(_vwarp_get '.country' 'JP')"
   port="$(_vwarp_get '.port' '40000')"
   if [[ "$mode" == "psiphon" ]]; then
-    printf 'Psiphon(%s) :%s %s\n' "$cc" "$port" "$(sb_service_badge vwarp)"
+    printf '%s :%s %s\n' "$cc" "$port" "$(sb_service_badge vwarp)"
   else
     printf 'WARP :%s %s\n' "$port" "$(sb_service_badge vwarp)"
   fi
