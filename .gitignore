@@ -1,0 +1,9 @@
+# Local private notes & temporary files (never commit to GitHub)
+LOCAL_HANDOFF.md
+*.local
+*.local.md
+.env
+.env.*
+*.tmp
+*.bak
+.DS_Store
