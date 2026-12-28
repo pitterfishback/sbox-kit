@@ -150,8 +150,23 @@ if [[ ! -f "$SBOX_PROFILE" ]]; then
   p_vm="8080"; ep_vm="8080"
 
   if [[ "$is_nat" == "true" ]]; then
-    [[ "$en_vl" == "true" ]] && { read -r -p "VLESS 内网监听端口 [默认 34433]: " t && p_vl="${t:-34433}"; read -r -p "VLESS 面板外部端口 [默认 ${p_vl}]: " t && ep_vl="${t:-$p_vl}"; }
-    [[ "$en_hy" == "true" ]] && { read -r -p "Hy2   内网监听端口 [默认 34434]: " t && p_hy="${t:-34434}"; read -r -p "Hy2   面板外部端口 [默认 ${p_hy}]: " t && ep_hy="${t:-$p_hy}"; }
+    [[ "$en_vl" == "true" ]] && { read -r -p "VLESS 内网监听端口 [回车默认 34433]: " t && p_vl="${t:-34433}"; read -r -p "VLESS 商家面板外部端口 [回车同内网 ${p_vl}]: " t && ep_vl="${t:-$p_vl}"; }
+    [[ "$en_hy" == "true" ]] && { read -r -p "Hy2   内网监听端口 [回车默认 34434]: " t && p_hy="${t:-34434}"; read -r -p "Hy2   商家面板外部端口 [回车同内网 ${p_hy}]: " t && ep_hy="${t:-$p_hy}"; }
+    [[ "$en_tu" == "true" ]] && { read -r -p "TUIC5 内网监听端口 [回车随机 ${p_tu}]: " t && p_tu="${t:-$p_tu}"; read -r -p "TUIC5 商家面板外部端口 [回车同内网 ${p_tu}]: " t && ep_tu="${t:-$p_tu}"; }
+    [[ "$en_an" == "true" ]] && { read -r -p "AnyTLS 内网监听端口 [回车随机 ${p_an}]: " t && p_an="${t:-$p_an}"; read -r -p "AnyTLS 商家面板外部端口 [回车同内网 ${p_an}]: " t && ep_an="${t:-$p_an}"; }
+  else
+    echo ""
+    echo "端口分配方式："
+    echo "  [1] 自动随机生成高位端口（推荐，直接回车最省事）"
+    echo "  [2] 手动指定每个协议的端口"
+    read -r -p "请选择 [1-2，回车默认 1]: " pmode || pmode="1"
+    if [[ "$pmode" == "2" ]]; then
+      [[ "$en_vl" == "true" ]] && { read -r -p "VLESS  端口 [回车用随机 ${p_vl}]: " t && p_vl="${t:-$p_vl}"; ep_vl="$p_vl"; }
+      [[ "$en_hy" == "true" ]] && { read -r -p "Hy2    端口 [回车用随机 ${p_hy}]: " t && p_hy="${t:-$p_hy}"; ep_hy="$p_hy"; }
+      [[ "$en_tu" == "true" ]] && { read -r -p "TUIC5  端口 [回车用随机 ${p_tu}]: " t && p_tu="${t:-$p_tu}"; ep_tu="$p_tu"; }
+      [[ "$en_an" == "true" ]] && { read -r -p "AnyTLS 端口 [回车用随机 ${p_an}]: " t && p_an="${t:-$p_an}"; ep_an="$p_an"; }
+      [[ "$en_vm" == "true" ]] && { read -r -p "VMess  端口 [回车默认 8080]: " t && p_vm="${t:-8080}"; ep_vm="$p_vm"; }
+    fi
   fi
 
   uuid="$(sb_gen_uuid)"
@@ -205,6 +220,7 @@ fi
 sb_write_singbox_service
 sb_apply_config
 sb_render_subscriptions
+sb_firewall_hint 1
 
 echo ""
 sb_ok "sbox-kit 安装完成！敲 sb 进入控制面板，如需 Argo / 赛风 / 节点聚合请在菜单 [4] 插件管理按需开启。"

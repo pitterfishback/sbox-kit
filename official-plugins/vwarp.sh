@@ -3,7 +3,7 @@
 PLUGIN_API="1"
 PLUGIN_ID="vwarp"
 PLUGIN_NAME="赛风出口"
-PLUGIN_DESC="Vwarp 本地赛风多国出口 (如 JP) / 可选 WARP"
+PLUGIN_DESC="在本机启动 Vwarp 代理端口（默认 127.0.0.1:40000），可一键切换日本/美国等多国免费赛风出口或 WARP 出口，配合分流插件解锁网站。"
 PLUGIN_KEY="v"
 
 VWARP_BIN="${SBOX_BIN_DIR}/vwarp"
@@ -171,7 +171,7 @@ plugin_uninstall() {
   fi
   if [[ -f "$VWARP_BIN" ]]; then
     local yn=""
-    read -r -p "是否一并删除 ${VWARP_BIN} 二进制程序? [Y/n]: " yn || true
+    read -r -p "是否一并删除 ${VWARP_BIN} 程序文件? [Y/n]: " yn || true
     [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]] && rm -f "$VWARP_BIN" && sb_ok "已删除 vwarp"
   fi
   sb_warn "清理提醒：请检查 ${SBOX_PLUGINS_CUSTOM}/ 中是否有指向 127.0.0.1:40000 的自定义分流插件，若有请一并禁用或删除！"

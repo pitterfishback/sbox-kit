@@ -207,9 +207,109 @@ sb_rand_hex() {
 }
 
 sb_rand_port() {
+  local p try=0
+  while [[ $try -lt 30 ]]; do
+    p=$(( (RANDOM % 40000) + 15000 ))
+    if ! ss -tuln 2>/dev/null | grep -qE "[:.]${p}[[:space:]]"; then
+      echo "$p"
+      return 0
+    fi
+    try=$((try + 1))
+  done
+  echo $(( (RANDOM % 40000) + 15000 ))
+}
+
+# 智能检测服务器防火墙并按 TCP / UDP 精准提示需放行端口（仅对 UFW 提供可选 y/N 礼貌放行，绝不越权改 nftables）
+sb_firewall_hint() {
+  local allow_prompt="${1:-0}"
+  [[ -f "$SBOX_PROFILE" ]] || return 0
+
+  local is_nat argo_on="0"
+  is_nat="$(sb_get '.host.is_nat' 'false')"
+  if [[ -f "$SBOX_PLUGINS_OFFICIAL/argo.sh" ]] && sb_plugin_is_enabled argo official && [[ -s "$SBOX_DATA_DIR/argo.json" ]]; then
+    argo_on="1"
+  fi
+
+  local tcp_list=() udp_list=() ufw_rules=() vmess_local="0" vmess_port=""
   local p
-  p=$(( (RANDOM % 40000) + 15000 ))
-  echo "$p"
+  if [[ "$(sb_get '.protocols.vless.enabled')" == "true" ]]; then
+    p="$(sb_get '.protocols.vless.port')"
+    tcp_list+=("${p}(VLESS)"); ufw_rules+=("${p}/tcp")
+  fi
+  if [[ "$(sb_get '.protocols.anytls.enabled')" == "true" ]]; then
+    p="$(sb_get '.protocols.anytls.port')"
+    tcp_list+=("${p}(AnyTLS)"); ufw_rules+=("${p}/tcp")
+  fi
+  if [[ "$(sb_get '.protocols.vmess.enabled')" == "true" ]]; then
+    vmess_port="$(sb_get '.protocols.vmess.port')"
+    if [[ "$argo_on" == "1" ]]; then
+      vmess_local="1"
+    else
+      tcp_list+=("${vmess_port}(VMess)"); ufw_rules+=("${vmess_port}/tcp")
+    fi
+  fi
+  if [[ "$(sb_get '.protocols.hy2.enabled')" == "true" ]]; then
+    p="$(sb_get '.protocols.hy2.port')"
+    udp_list+=("${p}(Hy2)"); ufw_rules+=("${p}/udp")
+  fi
+  if [[ "$(sb_get '.protocols.tuic5.enabled')" == "true" ]]; then
+    p="$(sb_get '.protocols.tuic5.port')"
+    udp_list+=("${p}(TUIC5)"); ufw_rules+=("${p}/udp")
+  fi
+
+  [[ ${#tcp_list[@]} -gt 0 || ${#udp_list[@]} -gt 0 || "$vmess_local" == "1" ]] || return 0
+
+  # 识别当前服务器防火墙类型
+  local fw_type="none"
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "Status: active"; then
+    fw_type="ufw"
+  elif systemctl is-active --quiet firewalld 2>/dev/null; then
+    fw_type="firewalld"
+  elif systemctl is-active --quiet nftables 2>/dev/null || (command -v nft >/dev/null 2>&1 && [[ "$(nft list ruleset 2>/dev/null | wc -l)" -gt 5 ]]); then
+    fw_type="nftables"
+  elif command -v iptables >/dev/null 2>&1 && iptables -S INPUT 2>/dev/null | grep -qE -- '-P INPUT DROP|-j DROP|-j REJECT'; then
+    fw_type="iptables"
+  fi
+
+  echo ""
+  case "$fw_type" in
+    ufw)
+      sb_warn "端口放行提示（检测到本机已开启 UFW 防火墙）："
+      ;;
+    nftables|iptables|firewalld)
+      sb_warn "端口放行提示（检测到本机已开启 ${fw_type} 防火墙，为防误改现有规则，本脚本不会自动修改）："
+      ;;
+    *)
+      sb_info "端口放行提示（本机未检测到拦截型防火墙；如使用阿里云/甲骨文/AWS 等云商，请在网页安全组放行）："
+      ;;
+  esac
+
+  if [[ "$is_nat" == "true" ]]; then
+    printf '  说明：当前为 NAT 小鸡模式，请在商家端口转发面板将下列内网端口映射出去。\n'
+  fi
+  if [[ ${#tcp_list[@]} -gt 0 ]]; then
+    local IFS=', '
+    printf '    TCP 端口 : %s\n' "${tcp_list[*]}"
+  fi
+  if [[ ${#udp_list[@]} -gt 0 ]]; then
+    local IFS=', '
+    printf '    UDP 端口 : %s\n' "${udp_list[*]}"
+  fi
+  if [[ "$vmess_local" == "1" ]]; then
+    printf '    备注     : VMess (127.0.0.1:%s) 仅本机内部供 Argo 使用，无需对外开放。\n' "$vmess_port"
+  fi
+
+  if [[ "$fw_type" == "ufw" && "$allow_prompt" == "1" && ${#ufw_rules[@]} -gt 0 && -t 0 ]]; then
+    local yn=""
+    read -r -p "是否自动执行 ufw allow 放行以上节点端口（不动 SSH）? [y/N]: " yn || true
+    if [[ "$yn" =~ ^[Yy]$ ]]; then
+      local r
+      for r in "${ufw_rules[@]}"; do
+        ufw allow "$r" >/dev/null 2>&1 || true
+      done
+      sb_ok "已通过 UFW 放行: ${ufw_rules[*]}"
+    fi
+  fi
 }
 
 sb_gen_self_signed_cert() {

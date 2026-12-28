@@ -218,8 +218,37 @@ sb_plugin_uninstall_official() {
   sb_set ".plugins.enabled = ((.plugins.enabled // []) - [\"$id\"]) | .plugins.keys = ((.plugins.keys // {}) | del(.\"$id\"))"
   sb_ok "已卸载官方插件: $id"
   if [[ "$force" != "1" ]]; then
-    sb_info "清理提醒：如该插件运行期间你曾额外手动安装过辅助包，可按需执行 apt autoremove 检查孤儿依赖。"
+    sb_info "清理提醒：如该插件运行期间曾手动装过额外系统包，可按需运行 apt autoremove 清理不再需要的残留包。"
   fi
+}
+
+_sb_official_detail() {
+  case "$1" in
+    argo)
+      echo "通过 Cloudflare Argo 隧道提供 443 加密节点，支持一键更换本机优选 IP 或优选域名，开启后自动把 VMess 收口为仅本机内部使用，避免明文暴露。"
+      ;;
+    node-merge)
+      echo "将其他服务器（例如落地机或伪家宽小鸡）的节点合并到本机订阅里统一管理，支持一键更换外部优选地址、临时隐藏/开启及并发实测连通性。"
+      ;;
+    vwarp)
+      echo "在本机启动 Vwarp 本地代理端口（默认 127.0.0.1:40000），可一键切换日本/美国等多国免费赛风出口或 WARP 出口，配合分流插件定向解锁网站。"
+      ;;
+    *)
+      echo "官方扩展插件"
+      ;;
+  esac
+}
+
+_sb_print_plugin_card() {
+  local pid="$1" pname="$2" kind="$3" state_badge="$4" desc="$5" key_info="$6" fpath="${7:-}"
+  [[ -n "$desc" ]] || desc="用户自编写插件（暂无功能说明）"
+  echo ""
+  printf '%s--------------------------------------------------------%s\n' "$CYAN" "$R"
+  printf '  插件名称 : %s (%s)   [%s · %s]\n' "$pname" "$pid" "$kind" "$state_badge"
+  printf '  功能说明 : %s\n' "$desc"
+  printf '  快捷入口 : %s\n' "$key_info"
+  [[ -n "$fpath" ]] && printf '  脚本位置 : %s\n' "$fpath"
+  printf '%s--------------------------------------------------------%s\n' "$CYAN" "$R"
 }
 
 sb_plugin_toggle() {
@@ -523,21 +552,28 @@ sb_plugin_manager_menu() {
       item="${official_catalog[$((sel - 1))]}"
       pid="${item%%:*}"
       if [[ ! -f "$SBOX_PLUGINS_OFFICIAL/${pid}.sh" ]]; then
+        _sb_print_plugin_card "$pid" "${item#*:}" "官方插件" "${DIM}未安装${R}" "$(_sb_official_detail "$pid")" "安装后可在主菜单一键直达"
         read -r -p "确认安装官方插件 [${pid}]? [Y/n]: " yn || continue
         [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]] && sb_plugin_install_official "$pid" && sb_sync_all
       else
-        _sb_plugin_load "$SBOX_PLUGINS_OFFICIAL/${pid}.sh"
-        local def_k="$PLUGIN_KEY"
+        local pf="$SBOX_PLUGINS_OFFICIAL/${pid}.sh"
+        _sb_plugin_load "$pf"
+        local pnm="$PLUGIN_NAME" pdesc="$PLUGIN_DESC" def_k="$PLUGIN_KEY"
         _sb_plugin_reset
-        printf '  [1] 进入插件菜单  [2] 启用/禁用  [3] 自定义快捷键  [4] 彻底卸载  [0] 取消\n'
+        local eff_k st_b key_desc
+        eff_k="$(sb_plugin_effective_key "$pid" "$def_k")"
+        sb_plugin_is_enabled "$pid" official && st_b="${GREEN}已启用${R}" || st_b="${YELLOW}已停用${R}"
+        [[ -n "$eff_k" ]] && key_desc="主菜单按 [${eff_k}] 一步直达" || key_desc="已从主菜单隐藏（可自定义恢复）"
+        _sb_print_plugin_card "$pid" "$pnm" "官方插件" "$st_b" "${pdesc:-$(_sb_official_detail "$pid")}" "$key_desc" "$pf"
+        printf '  [1] 进入插件菜单  [2] 启用/禁用  [3] 自定义快捷键  [4] 一键卸载  [0] 返回\n'
         local act=""
-        read -r -p "操作: " act || continue
+        read -r -p "请选择 [0-4, 回车返回]: " act || continue
         act="$(_sb_trim "$act")"
         case "$act" in
-          1) sb_plugin_run_menu_by_file "$SBOX_PLUGINS_OFFICIAL/${pid}.sh" ;;
+          1) sb_plugin_run_menu_by_file "$pf" ;;
           2) sb_plugin_toggle "$pid" official && sb_sync_all ;;
           3) sb_plugin_set_key_menu "$pid" "$def_k" ;;
-          4) read -r -p "确认卸载 [${pid}]? [y/N]: " yn && [[ "$yn" =~ ^[Yy]$ ]] && sb_plugin_uninstall_official "$pid" && sb_sync_all ;;
+          4) read -r -p "确认一键卸载 [${pid}]? [y/N]: " yn && [[ "$yn" =~ ^[Yy]$ ]] && sb_plugin_uninstall_official "$pid" && sb_sync_all ;;
         esac
       fi
     elif [[ "$sel" =~ ^c([0-9]+)$ ]]; then
@@ -545,16 +581,25 @@ sb_plugin_manager_menu() {
       if [[ "$ci" -ge 1 && "$ci" -le "${#custom_files[@]}" ]]; then
         f="${custom_files[$((ci - 1))]}"
         _sb_plugin_load "$f"
-        local cid="$PLUGIN_ID" def_k="$PLUGIN_KEY" has_menu=0
+        local cid="$PLUGIN_ID" cnm="$PLUGIN_NAME" cdesc="$PLUGIN_DESC" def_k="$PLUGIN_KEY" has_menu=0
         declare -F plugin_menu >/dev/null 2>&1 && has_menu=1
         _sb_plugin_reset
+        local eff_k st_b key_desc
+        eff_k="$(sb_plugin_effective_key "$cid" "$def_k")"
+        sb_plugin_is_enabled "$cid" custom && st_b="${GREEN}已启用${R}" || st_b="${YELLOW}已禁用${R}"
         if [[ "$has_menu" -eq 1 ]]; then
-          printf '  [1] 打开菜单  [2] 启用/禁用  [3] 自定义快捷键  [4] 编辑源码  [5] 删除插件  [0] 取消\n'
+          [[ -n "$eff_k" ]] && key_desc="主菜单按 [${eff_k}] 一步直达" || key_desc="仅在插件管理内点击运行（可设置快捷键）"
         else
-          printf '  [2] 启用/禁用  [4] 编辑源码  [5] 删除插件  [0] 取消\n'
+          key_desc="后台自动生效插件（无需主菜单快捷键）"
+        fi
+        _sb_print_plugin_card "$cid" "$cnm" "自定义插件" "$st_b" "$cdesc" "$key_desc" "$f"
+        if [[ "$has_menu" -eq 1 ]]; then
+          printf '  [1] 打开菜单  [2] 启用/禁用  [3] 自定义快捷键  [4] 编辑源码  [5] 一键卸载  [0] 返回\n'
+        else
+          printf '  [2] 启用/禁用  [4] 编辑源码  [5] 一键卸载  [0] 返回\n'
         fi
         local act=""
-        read -r -p "操作: " act || continue
+        read -r -p "请选择 [回车返回]: " act || continue
         act="$(_sb_trim "$act")"
         case "$act" in
           1) [[ "$has_menu" -eq 1 ]] && sb_plugin_run_menu_by_file "$f" ;;
@@ -580,7 +625,7 @@ sb_plugin_manager_menu() {
               rm -f "$f"
               sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${cid}\"]) | .plugins.keys = ((.plugins.keys // {}) | del(.\"${cid}\"))"
               sb_ok "已卸载并删除自定义插件: ${cid}"
-              sb_info "清理提醒：若该插件（如第三方测速工具）曾自行安装额外依赖或缓存，可按需运行 apt autoremove 检查孤儿依赖。"
+              sb_info "清理提醒：若该插件（如第三方测速脚本）曾自行安装过额外系统包，可按需运行 apt autoremove 清理不再需要的残留包。"
               sb_sync_all
             fi
             ;;

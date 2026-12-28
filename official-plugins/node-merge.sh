@@ -3,7 +3,7 @@
 PLUGIN_API="1"
 PLUGIN_ID="node-merge"
 PLUGIN_NAME="节点聚合"
-PLUGIN_DESC="聚合外部落地/家宽节点至本机订阅，支持换优选与批量实测"
+PLUGIN_DESC="把其他服务器（如落地机/伪家宽）的节点合并进本机订阅统一管理，支持一键换外部优选地址、显隐开关与批量测速。"
 PLUGIN_KEY="e"
 
 EXTRA_JSON="${SBOX_DATA_DIR}/extra-nodes.json"

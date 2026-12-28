@@ -190,19 +190,19 @@ menu_nodes_and_sub() {
         sb_ok "订阅格式已更新！"
         ;;
       4)
-        printf '  [1] 不托管 (仅本地文件/打印链接，适合极简小鸡)\n'
-        printf '  [2] 静态目录托管 (交给现有 Caddy / Nginx，0 额外进程)\n'
+        printf '  [1] 仅本机保存 (不挂网页，直接复制节点链接，适合极简小鸡)\n'
+        printf '  [2] 交给已有网站程序托管 (如 Caddy / Nginx，0 额外进程)\n'
         local hm=""
         read -r -p "选择托管方式 [1-2]: " hm || continue
         if [[ "$hm" == "1" ]]; then
           sb_set '.subscription.hosting = "none"'
-          sb_ok "已设为仅本地模式。"
+          sb_ok "已设为仅本机保存。"
         elif [[ "$hm" == "2" ]]; then
           local u=""
           read -r -p "请输入公网订阅域名（如 https://sub.example.com，留空不改）: " u || continue
           sb_set '.subscription.hosting = "static_dir"'
           [[ -n "$u" ]] && sb_set ".subscription.public_url = \"$u\""
-          sb_ok "已设为静态目录托管，Caddy 参考配置："
+          sb_ok "已设为交给已有网站程序托管，Caddy 参考配置："
           cat <<EOF
 
   ${u#https://} {
@@ -283,6 +283,7 @@ menu_protocols() {
         if [[ "$target" == "vmess" && "$next" == "true" ]] && ! sb_plugin_is_enabled argo official; then
           sb_warn "当前 VMess 为无 TLS 基础模式，适合套 CDN 回源，建议勿国内长期裸 IP 直连。"
         fi
+        [[ "$next" == "true" ]] && sb_firewall_hint 1
         ;;
       2)
         local target="" old_p new_p new_ext
@@ -301,7 +302,8 @@ menu_protocols() {
         fi
         sb_set ".protocols.${target}.port = ${new_p} | .protocols.${target}.ext_port = ${new_ext}"
         sb_sync_all
-        sb_warn "端口已变更 (${old_p} → ${new_p})，请记得同步核对你的防火墙 (nftables/ufw) 放行规则！"
+        sb_info "端口已变更 (${old_p} → ${new_p})，如需回收旧端口请手动从防火墙移除。"
+        sb_firewall_hint 1
         ;;
       3)
         local nsni=""
@@ -375,11 +377,11 @@ menu_diagnostics() {
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '                   🩺 网络体检\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '  全局出站策略 : %s\n' "$(_sb_outbound_strategy_label)"
+    printf '  访问外网策略 : %s\n' "$(_sb_outbound_strategy_label)"
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
     printf '  [1] 本机公网 IPv4 / IPv6 送中检测\n'
     printf '  [2] 实测当前全部本机节点连通性 (Google 204 & 出口 IP)\n'
-    printf '  [3] 设置全局出站 IP 策略 (仅V4 / 仅V6 / V4优先 / V6优先 / 默认)\n'
+    printf '  [3] 设置访问外网 IP 策略 (仅V4 / 仅V6 / V4优先 / V6优先 / 默认)\n'
     printf '  [0] 返回\n'
     local sel=""
     read -r -p "请选择 [0-3, 回车返回]: " sel || return 0
@@ -410,7 +412,7 @@ menu_diagnostics() {
         printf '  [4] IPv6 优先 (prefer_ipv6)\n'
         printf '  [5] 恢复默认 (不强制锁全局，交给系统或分流插件)\n'
         local om=""
-        read -r -p "选择出站 IP 策略 [1-5]: " om || continue
+        read -r -p "选择访问外网 IP 策略 [1-5]: " om || continue
         case "$om" in
           1) sb_set '.host.outbound_strategy = "ipv4_only" | .host.ipv4_only = true' && sb_apply_config ;;
           2) sb_set '.host.outbound_strategy = "ipv6_only" | .host.ipv4_only = false' && sb_apply_config ;;
@@ -432,7 +434,7 @@ sb_uninstall_all() {
   printf '%s========================================================%s\n' "$RED" "$R"
   printf '                🗑️  一键彻底卸载 sbox-kit\n'
   printf '%s========================================================%s\n' "$RED" "$R"
-  sb_warn "此操作将停止并移除 sing-box、全部官方插件服务与二进制、/opt/sbox-kit 与 /var/lib/sbox-kit。"
+  sb_warn "此操作将停止并移除 sing-box、全部官方插件服务与程序文件、/opt/sbox-kit 与 /var/lib/sbox-kit。"
   local cf=""
   read -r -p "确认彻底卸载？请输入 UNINSTALL 继续（回车取消）: " cf || return 0
   cf="$(_sb_trim "$cf")"
@@ -482,10 +484,10 @@ sb_uninstall_all() {
   echo ""
   sb_ok "sbox-kit 核心、插件、服务与数据已全部清除干净！"
   echo ""
-  printf '%s【收尾与孤儿依赖清理提醒】%s\n' "$YELLOW" "$R"
-  [[ -n "$opened_ports" ]] && printf '  1. 如曾在防火墙 (nftables/ufw) 放行过节点端口，记得回收: %s\n' "$opened_ports"
-  printf '  2. 如曾在 Caddy / Nginx 配过 /var/lib/sbox-kit/sub 静态订阅块，记得顺手移除并重载。\n'
-  printf '  3. 如安装过程或第三方插件曾通过 apt 安装过额外包，可运行 apt autoremove 检查孤儿依赖。\n'
+  printf '%s【收尾与系统残留清理提醒】%s\n' "$YELLOW" "$R"
+  [[ -n "$opened_ports" ]] && printf '  1. 如曾在服务器防火墙或云商安全组放行过节点端口，记得回收: %s\n' "$opened_ports"
+  printf '  2. 如曾在 Caddy / Nginx 配过 /var/lib/sbox-kit/sub 订阅托管块，记得顺手移除并重载。\n'
+  printf '  3. 如安装过程或第三方插件曾通过 apt 装过额外软件，可运行 apt autoremove 清理不再需要的系统残留包。\n'
   exit 0
 }
 
@@ -500,7 +502,7 @@ menu_maintenance() {
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
     printf '  [1] 重启 sing-box 服务\n'
     printf '  [2] 查看最近 40 行运行/报错日志\n'
-    printf '  [3] 校验当前 config.json 语法\n'
+    printf '  [3] 检查配置文件是否正确\n'
     printf '  [4] 打包备份 /etc/sbox-kit 到 /root\n'
     printf '  [5] 一键彻底卸载 sbox-kit (含全部插件与清理提醒)\n'
     printf '  [0] 返回\n'
@@ -515,7 +517,7 @@ menu_maintenance() {
       2) journalctl -u sing-box -n 40 --no-pager || true; _sb_pause ;;
       3)
         if "$SING_BOX_BIN" check -c "$SBOX_CONFIG"; then
-          sb_ok "config.json 语法校验通过"
+          sb_ok "config.json 配置检查通过"
         fi
         ;;
       4)
@@ -579,9 +581,9 @@ run_main_menu() {
     printf '  %s【核心管理】%s\n' "$BOLD" "$R"
     _sb_menu_row "1" "$CYAN" "节点订阅" "看链接与订阅 / 刷新订阅 / 选格式与托管" "$max_kw"
     _sb_menu_row "2" "$CYAN" "协议参数" "增删 5 协议 / 改端口(NAT) / UUID·SNI / 证书" "$max_kw"
-    _sb_menu_row "3" "$CYAN" "内核升级" "官方源校验并带回滚升级 sing-box 与插件内核" "$max_kw"
+    _sb_menu_row "3" "$CYAN" "内核升级" "检查并安全升级 (失败自动还原旧版)" "$max_kw"
     _sb_menu_row "4" "$CYAN" "插件管理" "开关官方插件 / 新增·管理自定义插件" "$max_kw"
-    _sb_menu_row "5" "$CYAN" "网络体检" "节点测速 / 送中检测 / 出站 IP 策略" "$max_kw"
+    _sb_menu_row "5" "$CYAN" "网络体检" "节点测速 / 送中检测 / 访问外网 IP 策略" "$max_kw"
     _sb_menu_row "6" "$CYAN" "服务维护" "重启服务 / 看报错日志 / 备份配置 / 彻底卸载" "$max_kw"
 
     local pkeys_hint=""

@@ -142,7 +142,7 @@ sb_render_config() {
   # 必须通过 sing-box check 语法校验才能落盘
   if [[ -x "$SING_BOX_BIN" ]]; then
     if ! "$SING_BOX_BIN" check -c "$tmp_cfg" >/dev/null 2>&1; then
-      sb_err "sing-box 配置校验未通过！已保留原配置，错误详情如下："
+      sb_err "sing-box 配置检查未通过！已保留原配置，错误详情如下："
       "$SING_BOX_BIN" check -c "$tmp_cfg" >&2 || true
       rm -f "$tmp_cfg"
       return 1
@@ -227,13 +227,13 @@ sb_apply_config() {
     systemctl restart sing-box.service
     sleep 1
     if systemctl is-active --quiet sing-box.service 2>/dev/null; then
-      sb_ok "sing-box 配置校验通过并已平滑生效"
+      sb_ok "sing-box 配置检查通过并已平滑生效"
     else
       sb_err "sing-box 启动失败！最近日志："
       journalctl -u sing-box -n 20 --no-pager >&2 || true
       return 1
     fi
   else
-    sb_ok "sing-box 配置无变更，已校验通过"
+    sb_ok "sing-box 配置无变更，检查通过"
   fi
 }

@@ -3,7 +3,7 @@
 PLUGIN_API="1"
 PLUGIN_ID="argo"
 PLUGIN_NAME="Argo 优选"
-PLUGIN_DESC="Cloudflare Argo 隧道与优选地址管理"
+PLUGIN_DESC="通过 Cloudflare Argo 隧道提供 443 加密节点，支持一键换优选 IP/域名，开启后自动把 VMess 转为仅本机内部使用。"
 PLUGIN_KEY="a"
 
 ARGO_BIN="${SBOX_BIN_DIR}/cloudflared"
@@ -136,7 +136,7 @@ plugin_uninstall() {
   fi
   if [[ -f "$ARGO_BIN" ]]; then
     local yn=""
-    read -r -p "是否一并删除 ${ARGO_BIN} 二进制程序? [Y/n]: " yn || true
+    read -r -p "是否一并删除 ${ARGO_BIN} 程序文件? [Y/n]: " yn || true
     [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]] && rm -f "$ARGO_BIN" && sb_ok "已删除 cloudflared"
   fi
   if [[ "$(sb_get '.protocols.vmess.enabled' 'false')" == "true" ]]; then

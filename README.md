@@ -3,9 +3,9 @@
 面向 **Debian / Ubuntu** 的轻量、极简、插件化 `sing-box` 部署与运维套件。
 
 - **极简纯净**：纯 Bash + 静态 `jq`（零 Python / PyYAML 依赖），128MiB NAT 小鸡与主力服务器共用同一套代码。
-- **礼貌不搞破坏**：不擅改 BBR/`sysctl`、不乱改防火墙、不抢占 80/443、零广告、零遥测。
-- **单向真值渲染**：所有配置收口至 `/etc/sbox-kit/profile.json`，单向渲染 `config.json` 与按需勾选的订阅文件；写入前经 `sing-box check` 严格校验，内核升级带硬链备份秒回滚。
-- **5 选 N 现代协议**：`VLESS-Reality` · `Hysteria2` · `TUIC v5` · `AnyTLS` · `VMess-WS`（默认解耦不强迫 Argo；启用 Argo 插件后自动收口回环并转为加密节点）。
+- **礼貌不搞破坏**：不擅改 BBR/`sysctl`、不越权改服务器防火墙（按 TCP/UDP 清晰提示端口，UFW 可选一键放行）、不抢占 80/443、零广告、零遥测。
+- **配置统一管理**：所有设置集中在 `/etc/sbox-kit/profile.json`，改一处自动同步服务端配置与订阅文件；生效前先检查配置是否正确，升级内核失败自动还原旧版。
+- **5 选 N 现代协议**：`VLESS-Reality` · `Hysteria2` · `TUIC v5` · `AnyTLS` · `VMess-WS`（默认不强迫配 Argo；启用 Argo 插件后自动把 VMess 转为仅本机内部使用并输出加密节点）。
 - **核心与插件物理分离**：核心放 `/opt/sbox-kit/`，官方插件按需装入 `/etc/sbox-kit/plugins/official/`，自定义分流/订阅/工具插件放 `/etc/sbox-kit/plugins/custom/`，更新核心永不覆盖自定义插件。
 
 ---

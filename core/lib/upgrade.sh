@@ -22,7 +22,7 @@ sb_install_singbox_version() {
   sb_download "$url" "$tmpdir/sb.tar.gz" || return 1
   tar -xzf "$tmpdir/sb.tar.gz" -C "$tmpdir" || { sb_err "解压 sing-box 失败"; return 1; }
   new_bin="$(find "$tmpdir" -maxdepth 2 -type f -name 'sing-box' | head -n 1)"
-  [[ -n "$new_bin" && -f "$new_bin" ]] || { sb_err "压缩包内未找到 sing-box 二进制"; return 1; }
+  [[ -n "$new_bin" && -f "$new_bin" ]] || { sb_err "压缩包内未找到 sing-box 程序文件"; return 1; }
   chmod 755 "$new_bin"
 
   if ! "$new_bin" version >/dev/null 2>&1; then
