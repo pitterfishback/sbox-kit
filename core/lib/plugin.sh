@@ -207,7 +207,7 @@ sb_plugin_install_official() {
     fi
   fi
   _sb_plugin_reset
-  sb_ok "已安装并启用官方插件: $id"
+  sb_ok "已安装并启用推荐插件: $id"
 }
 
 sb_plugin_uninstall_official() {
@@ -223,7 +223,7 @@ sb_plugin_uninstall_official() {
     rm -f "$dst"
   fi
   sb_set --arg id "$id" '.plugins.enabled = ((.plugins.enabled // []) - [$id]) | .plugins.keys = ((.plugins.keys // {}) | del(.[$id]))'
-  sb_ok "已卸载官方插件: $id"
+  sb_ok "已卸载推荐插件: $id"
   if [[ "$force" != "1" ]]; then
     sb_info "清理提醒：如该插件运行期间曾手动装过额外系统包，可按需运行 apt autoremove 清理不再需要的残留包。"
   fi
@@ -241,7 +241,7 @@ _sb_official_detail() {
       echo "在本机启动 Vwarp 本地代理端口（默认 127.0.0.1:40000），可一键切换日本/美国等多国免费赛风出口或 WARP 出口，配合分流插件定向解锁网站。"
       ;;
     *)
-      echo "官方扩展插件"
+      echo "推荐扩展插件"
       ;;
   esac
 }
@@ -267,11 +267,11 @@ sb_plugin_toggle() {
     if sb_plugin_is_enabled "$id" official; then
       sb_set --arg id "$id" '.plugins.enabled = ((.plugins.enabled // []) - [$id])'
       action="disable"
-      sb_ok "已禁用官方插件: $id"
+      sb_ok "已禁用推荐插件: $id"
     else
       sb_set --arg id "$id" '.plugins.enabled = ((.plugins.enabled // []) + [$id] | unique)'
       action="enable"
-      sb_ok "已启用官方插件: $id"
+      sb_ok "已启用推荐插件: $id"
     fi
   else
     pf="$SBOX_PLUGINS_CUSTOM/${id}.sh"
@@ -524,7 +524,7 @@ sb_plugin_manager_menu() {
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '                    🧩 插件管理\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '  %s【官方插件】%s (%s)\n' "$BOLD" "$R" "$SBOX_PLUGINS_OFFICIAL"
+    printf '  %s【推荐插件】%s (%s)\n' "$BOLD" "$R" "$SBOX_PLUGINS_OFFICIAL"
     local idx=1 item pid pdesc st dw sp
     for item in "${official_catalog[@]}"; do
       pid="${item%%:*}"; pdesc="${item#*:}"
@@ -572,7 +572,7 @@ sb_plugin_manager_menu() {
 
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
     printf '  %s[add]%s 新增自定义插件 (URL 拉取 / 本地导入 / 生成模板)\n' "$GREEN" "$R"
-    printf '  输入 [1-%d] 管官方插件 / [c1..] 管自定义插件 / [add] 新增 / [0] 返回\n' "${#official_catalog[@]}"
+    printf '  输入 [1-%d] 管推荐插件 / [c1..] 管自定义插件 / [add] 新增 / [0] 返回\n' "${#official_catalog[@]}"
     local sel=""
     read -r -p "请选择 [回车返回]: " sel || return 0
     sel="$(_sb_trim "$sel" | tr '[:upper:]' '[:lower:]')"
@@ -584,9 +584,9 @@ sb_plugin_manager_menu() {
       item="${official_catalog[$((sel - 1))]}"
       pid="${item%%:*}"
       if [[ ! -f "$SBOX_PLUGINS_OFFICIAL/${pid}.sh" ]]; then
-        _sb_print_plugin_card "$pid" "${item#*:}" "官方插件" "${DIM}未安装${R}" "$(_sb_official_detail "$pid")" "安装后可在主菜单一键直达"
+        _sb_print_plugin_card "$pid" "${item#*:}" "推荐插件" "${DIM}未安装${R}" "$(_sb_official_detail "$pid")" "安装后可在主菜单一键直达"
         local yn=""
-        read -r -p "确认安装官方插件 [${pid}]? [Y/n]: " yn || continue
+        read -r -p "确认安装推荐插件 [${pid}]? [Y/n]: " yn || continue
         if [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]]; then
           if sb_plugin_install_official "$pid"; then
             sb_sync_all || true
@@ -601,7 +601,7 @@ sb_plugin_manager_menu() {
         eff_k="$(sb_plugin_effective_key "$pid" "$def_k")"
         sb_plugin_is_enabled "$pid" official && st_b="${GREEN}已启用${R}" || st_b="${YELLOW}已停用${R}"
         [[ -n "$eff_k" ]] && key_desc="主菜单按 [${eff_k}] 一步直达" || key_desc="已从主菜单隐藏（可自定义恢复）"
-        _sb_print_plugin_card "$pid" "$pnm" "官方插件" "$st_b" "${pdesc:-$(_sb_official_detail "$pid")}" "$key_desc" "$pf"
+        _sb_print_plugin_card "$pid" "$pnm" "推荐插件" "$st_b" "${pdesc:-$(_sb_official_detail "$pid")}" "$key_desc" "$pf"
         printf '  [1] 进入插件菜单  [2] 启用/禁用  [3] 自定义快捷键  [4] 一键卸载  [0] 返回\n'
         local act=""
         read -r -p "请选择 [0-4, 回车返回]: " act || continue

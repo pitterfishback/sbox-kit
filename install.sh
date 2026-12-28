@@ -83,7 +83,7 @@ for mod in common.sh plugin.sh config.sh sub.sh upgrade.sh; do
   fetch_file "core/lib/${mod}" "${SBOX_CORE_DIR}/lib/${mod}" 644
 done
 
-# 仅缓存官方插件源码供 [4] 插件管理离线按需安装，绝不默认启用
+# 缓存推荐插件脚本供按需安装，绝不默认启用
 for pl in argo.sh node-merge.sh vwarp.sh; do
   fetch_file "official-plugins/${pl}" "${SBOX_CORE_DIR}/official-plugins-cache/${pl}" 644 || true
 done
@@ -120,7 +120,15 @@ if [[ "$NON_INTERACTIVE" == "1" ]]; then
   exit 0
 fi
 
-# ---- 安装期辅助函数：带合法性校验、防撞端口与占用检查 ----
+# ---- 统一排版行打印 + 端口防呆辅助 ----
+_inst_row() {
+  local key="$1" title="$2" desc="$3"
+  local dw sp
+  dw="$(_sb_display_width "$title")"
+  sp=$((12 - dw)); [[ "$sp" -lt 2 ]] && sp=2
+  printf '  %s[%s]%s %s%*s%s\n' "$CYAN" "$key" "$R" "$title" "$sp" "" "$desc"
+}
+
 USED_PORTS=" "
 
 _inst_port_in_use_sys() {
@@ -132,7 +140,7 @@ _inst_ask_port() {
   local label="$1" def_p="$2" out_var="$3"
   local val="" yn=""
   while true; do
-    read -r -p "  ${label} 端口 [回车默认 ${def_p}]: " val || val=""
+    read -r -p "  ${label} 端口 [回车用随机 ${def_p}]: " val || val=""
     val="$(_sb_trim "$val")"
     [[ -z "$val" ]] && val="$def_p"
     if ! sb_valid_port "$val"; then
@@ -146,7 +154,7 @@ _inst_ask_port() {
     if _inst_port_in_use_sys "$val"; then
       sb_warn "检测到本机已有程序正在占用端口 ${val}！"
       read -r -p "  仍坚持使用 ${val} 吗? [y/N]: " yn || yn="n"
-      [[ "$yn" =~ ^[Yy]$ ]] || continue
+      [[ "$(_sb_trim "$yn")" =~ ^[Yy]$ ]] || continue
     fi
     USED_PORTS="${USED_PORTS}${val} "
     printf -v "$out_var" '%s' "$val"
@@ -172,7 +180,7 @@ _inst_ask_nat_ports() {
   printf -v "$ext_var" '%s' "$p_ext"
 }
 
-# 4. 已有配置时：仅无损更新核心程序（可选同步刷新已装官方插件脚本，永不碰 custom 与数据）
+# 4. 已有配置时：仅无损更新核心程序（可选刷新已装推荐插件，永不碰 custom 与数据）
 if [[ -f "$SBOX_PROFILE" ]]; then
   echo ""
   sb_info "检测到已有配置文件 (${SBOX_PROFILE})，已保留全部现役参数，仅更新核心程序。"
@@ -182,9 +190,9 @@ if [[ -f "$SBOX_PROFILE" ]]; then
   if [[ ${#installed_official[@]} -gt 0 ]]; then
     upd_pl="y"
     if [[ -t 0 ]]; then
-      read -r -p "是否顺便刷新已安装的 ${#installed_official[@]} 个官方插件脚本 (不动自定义插件与数据)? [Y/n]: " upd_pl || upd_pl="y"
+      read -r -p "是否顺便刷新已安装的 ${#installed_official[@]} 个推荐插件脚本 (不动自定义插件与数据)? [Y/n]: " upd_pl || upd_pl="y"
     fi
-    if [[ -z "$upd_pl" || "$upd_pl" =~ ^[Yy]$ ]]; then
+    if [[ -z "$upd_pl" || "$(_sb_trim "$upd_pl")" =~ ^[Yy]$ ]]; then
       for pf in "${installed_official[@]}"; do
         bn="$(basename "$pf")"
         if [[ -f "${SBOX_OFFICIAL_SRC}/${bn}" ]]; then
@@ -192,7 +200,7 @@ if [[ -f "$SBOX_PROFILE" ]]; then
           chmod 700 "$pf"
         fi
       done
-      sb_ok "已刷新官方插件脚本（自定义插件与数据均未改动）。"
+      sb_ok "已刷新推荐插件脚本（自定义插件与数据均未改动）。"
     fi
   fi
   sb_write_singbox_service
@@ -203,19 +211,19 @@ if [[ -f "$SBOX_PROFILE" ]]; then
   exit 0
 fi
 
-# 5. 全新交互式安装向导
+# 5. 全新交互式安装向导（风格与主面板完全统一）
 echo ""
 printf '%s========================================================%s\n' "$CYAN" "$R"
 printf '             🚀 欢迎安装 sbox-kit v%s\n' "$SBOX_VERSION"
 printf '%s========================================================%s\n' "$CYAN" "$R"
-printf '  一路回车即可按推荐配置快速装完，所有参数日后都能在 sb 面板里改。\n'
+printf '  一路回车即可按默认配置完成安装，所有参数日后都能在 sb 面板修改。\n'
 
-# ---- Step 1/4: 预设与协议 ----
+# ---- [1/4] 选择安装模式 ----
 echo ""
-printf '%s[1/4] 选择服务器模式与启用的协议%s\n' "$BOLD" "$R"
-echo "  [1] 常规公网 VPS（推荐：VLESS-Reality · Hy2 · TUIC5 · AnyTLS，4 加密直连）"
-echo "  [2] 极简 / NAT 小鸡（VLESS-Reality · Hy2，自动低内存限额与 NAT 端口映射）"
-echo "  [3] 自定义 5 选 N（逐项自由开关，含可选 VMess-WS）"
+printf '%s[1/4] 选择安装模式%s\n' "$BOLD" "$R"
+_inst_row "1" "常规模式" "VLESS-Reality · Hy2 · TUIC5 · AnyTLS（默认）"
+_inst_row "2" "极简模式" "VLESS-Reality · Hy2（适合低配 / NAT 小鸡）"
+_inst_row "3" "自定义"   "5 种协议逐项自由开关"
 read -r -p "请选择 [1-3，回车默认 1]: " preset || preset="1"
 preset="$(_sb_trim "${preset:-1}")"
 [[ "$preset" =~ ^[1-3]$ ]] || preset="1"
@@ -234,27 +242,27 @@ if [[ "$preset" == "2" ]]; then
   en_tu="false"; en_an="false"; en_vm="false"
 elif [[ "$preset" == "3" ]]; then
   en_vl="true"; en_hy="true"; en_tu="false"; en_an="false"; en_vm="false"
-  read -r -p "  启用 VLESS-Reality (TCP 伪装)? [Y/n]: " a || a=""
+  read -r -p "  启用 VLESS-Reality ? [Y/n]: " a || a=""
   [[ "$(_sb_trim "$a")" =~ ^[Nn]$ ]] && en_vl="false"
-  read -r -p "  启用 Hysteria2     (UDP 高速)? [Y/n]: " a || a=""
+  read -r -p "  启用 Hysteria2     ? [Y/n]: " a || a=""
   [[ "$(_sb_trim "$a")" =~ ^[Nn]$ ]] && en_hy="false"
-  read -r -p "  启用 TUIC v5       (UDP QUIC)? [y/N]: " a || a=""
+  read -r -p "  启用 TUIC v5       ? [y/N]: " a || a=""
   [[ "$(_sb_trim "$a")" =~ ^[Yy]$ ]] && en_tu="true"
-  read -r -p "  启用 AnyTLS        (TCP 隐蔽)? [y/N]: " a || a=""
+  read -r -p "  启用 AnyTLS        ? [y/N]: " a || a=""
   [[ "$(_sb_trim "$a")" =~ ^[Yy]$ ]] && en_an="true"
-  read -r -p "  启用 VMess-WS      (适合配 Argo/CDN)? [y/N]: " a || a=""
+  read -r -p "  启用 VMess-WS      ? [y/N]: " a || a=""
   [[ "$(_sb_trim "$a")" =~ ^[Yy]$ ]] && en_vm="true"
-  read -r -p "  是否为 NAT 共享 IP 小鸡?       [y/N]: " a || a=""
+  read -r -p "  是否为 NAT 小鸡    ? [y/N]: " a || a=""
   if [[ "$(_sb_trim "$a")" =~ ^[Yy]$ ]]; then
     is_nat="true"
   fi
 fi
 
-# ---- Step 2/4: 端口分配 ----
+# ---- [2/4] 分配节点端口 ----
 echo ""
 printf '%s[2/4] 分配节点端口%s\n' "$BOLD" "$R"
 
-# 先生成 5 个互不冲突且本机未占用的随机高位端口作为默认候选
+# 无论当前是否启用，先为 5 种协议全部预分配互不冲突的高位随机端口（以后随时启用无需重配）
 p_vl="$(sb_rand_port)"
 p_hy="$(sb_rand_port "$p_vl")"
 p_tu="$(sb_rand_port "$p_vl" "$p_hy")"
@@ -263,15 +271,15 @@ p_vm="$(sb_rand_port "$p_vl" "$p_hy" "$p_tu" "$p_an")"
 ep_vl="$p_vl"; ep_hy="$p_hy"; ep_tu="$p_tu"; ep_an="$p_an"; ep_vm="$p_vm"
 
 if [[ "$is_nat" == "true" ]]; then
-  echo "  当前为 NAT 模式，请依次确认各协议的内网监听端口与商家面板外部端口："
+  echo "  当前为 NAT 模式，请依次确认已启协议的内网端口与商家面板外部端口（回车用随机端口）："
   [[ "$en_vl" == "true" ]] && _inst_ask_nat_ports "VLESS " "$p_vl" p_vl ep_vl
   [[ "$en_hy" == "true" ]] && _inst_ask_nat_ports "Hy2   " "$p_hy" p_hy ep_hy
   [[ "$en_tu" == "true" ]] && _inst_ask_nat_ports "TUIC5 " "$p_tu" p_tu ep_tu
   [[ "$en_an" == "true" ]] && _inst_ask_nat_ports "AnyTLS" "$p_an" p_an ep_an
   [[ "$en_vm" == "true" ]] && _inst_ask_nat_ports "VMess " "$p_vm" p_vm ep_vm
 else
-  echo "  [1] 自动分配随机高位端口（推荐，直接回车最省事）"
-  echo "  [2] 手动指定每个已启协议的端口"
+  _inst_row "1" "随机端口" "自动分配高位随机端口（默认）"
+  _inst_row "2" "手动指定" "逐个输入端口（回车则该项用随机端口）"
   read -r -p "请选择 [1-2，回车默认 1]: " pmode || pmode="1"
   pmode="$(_sb_trim "${pmode:-1}")"
   if [[ "$pmode" == "2" ]]; then
@@ -283,19 +291,41 @@ else
   fi
 fi
 
-# ---- Step 3/4: 订阅格式 ----
+# 立即回显本次已分配的端口
+assigned_list=()
+[[ "$en_vl" == "true" ]] && assigned_list+=("VLESS ${p_vl}(TCP)")
+[[ "$en_hy" == "true" ]] && assigned_list+=("Hy2 ${p_hy}(UDP)")
+[[ "$en_tu" == "true" ]] && assigned_list+=("TUIC5 ${p_tu}(UDP)")
+[[ "$en_an" == "true" ]] && assigned_list+=("AnyTLS ${p_an}(TCP)")
+[[ "$en_vm" == "true" ]] && assigned_list+=("VMess ${p_vm}(TCP)")
+if [[ ${#assigned_list[@]} -gt 0 ]]; then
+  joined_p="${assigned_list[0]}"
+  for ((i = 1; i < ${#assigned_list[@]}; i++)); do joined_p="${joined_p} · ${assigned_list[$i]}"; done
+  sb_ok "已分配端口：${joined_p}"
+fi
+
+# ---- [3/4] 选择订阅格式（支持数字自由多选） ----
 echo ""
-printf '%s[3/4] 选择订阅输出格式（随时可在 sb -> [1] 增删）%s\n' "$BOLD" "$R"
-echo "  [1] Mihomo / Clash (clmi.yaml，适用 FlClash / Verge / Stash)（回车默认）"
-echo "  [2] Mihomo + 通用链接 (clmi.yaml + sub.txt，兼顾小火箭 / v2rayN)"
-echo "  [3] 全部三种格式 (Mihomo + 通用链接 + sing-box 原生)"
-read -r -p "请选择 [1-3，回车默认 1]: " fmode || fmode="1"
-fmode="$(_sb_trim "${fmode:-1}")"
-case "$fmode" in
-  2) sub_formats='["flclash","v2ray"]' ;;
-  3) sub_formats='["flclash","v2ray","singbox"]' ;;
-  *) sub_formats='["flclash"]' ;;
-esac
+printf '%s[3/4] 选择订阅格式（可多选，直接回车默认 1）%s\n' "$BOLD" "$R"
+_inst_row "1" "Mihomo"   "clmi.yaml（FlClash / Clash Verge / Stash）"
+_inst_row "2" "通用链接" "sub.txt（Shadowrocket / v2rayN / NekoBox）"
+_inst_row "3" "sing-box" "sbox.json（sing-box 原生客户端）"
+sub_formats='["flclash"]'
+while true; do
+  read -r -p "请输入编号（如 1、2、12 或 123，回车默认 1）: " fmode || fmode="1"
+  fclean="$(printf '%s' "$(_sb_trim "${fmode:-1}")" | tr -d ' ,/+-' | sed 's/[、，]//g')"
+  [[ -z "$fclean" ]] && fclean="1"
+  if [[ ! "$fclean" =~ ^[1-3]+$ ]]; then
+    sb_warn "输入无效，请输入 1~3 的数字组合（如 1、2、12 或 123）。"
+    continue
+  fi
+  sel_fmts=()
+  [[ "$fclean" == *1* ]] && sel_fmts+=("flclash")
+  [[ "$fclean" == *2* ]] && sel_fmts+=("v2ray")
+  [[ "$fclean" == *3* ]] && sel_fmts+=("singbox")
+  sub_formats="$(printf '%s\n' "${sel_fmts[@]}" | "$JQ_BIN" -R . | "$JQ_BIN" -s .)"
+  break
+done
 
 # 生成凭据与初始配置
 echo ""
@@ -351,32 +381,30 @@ sb_write_singbox_service
 sb_apply_config || sb_warn "sing-box 首次启动未成功，请进入面板 [6] 查看日志排查。"
 sb_render_subscriptions || true
 
-# ---- Step 4/4: 可选顺手安装官方插件 ----
+# ---- [4/4] 推荐插件（按需安装，支持数字多选） ----
 echo ""
-printf '%s[4/4] 按需安装官方扩展插件（全部可选，直接回车跳过保持极简）%s\n' "$BOLD" "$R"
-echo "  [a] argo       Cloudflare Argo 固定隧道（提供 443 加密节点与优选 IP，自动收口 VMess）"
-echo "  [e] node-merge 外部节点聚合（合并落地/家宽节点进本机订阅，支持换优选与批量测速）"
-echo "  [v] vwarp      赛风多国出口 / WARP 本地服务（127.0.0.1:40000，供分流解锁）"
-read -r -p "输入要安装的字母（可多选如 a v，回车跳过）: " pl_pick || pl_pick=""
-pl_pick="$(_sb_trim "$pl_pick" | tr '[:upper:],' '[:lower:] ')"
+printf '%s[4/4] 推荐插件（按需安装，直接回车跳过）%s\n' "$BOLD" "$R"
+_inst_row "1" "Argo 隧道" "提供 443 加密节点与优选 IP（需 Cloudflare 固定隧道）"
+_inst_row "2" "节点聚合"  "合并其他服务器节点进本机订阅，支持换优选与测速"
+_inst_row "3" "赛风出口"  "启动多国免费赛风 / WARP 本地代理，用于分流解锁"
+read -r -p "请输入编号（可多选如 1、13 或 123，回车跳过）: " pl_pick || pl_pick=""
+pl_clean="$(printf '%s' "$(_sb_trim "$pl_pick")" | tr '[:upper:]' '[:lower:]' | tr -d ' ,/+-' | sed 's/[、，]//g')"
 
 installed_any_pl=0
-if [[ -n "$pl_pick" ]]; then
-  seen_pl=" "
-  for tok_pl in $pl_pick; do
-    pid=""
-    case "$tok_pl" in
-      a|argo) pid="argo" ;;
-      e|node-merge|nm) pid="node-merge" ;;
-      v|vwarp) pid="vwarp" ;;
-      *) sb_warn "忽略未知插件代号: $tok_pl"; continue ;;
-    esac
-    if [[ "$seen_pl" != *" $pid "* ]]; then
-      seen_pl="${seen_pl}${pid} "
-      sb_plugin_install_official "$pid" || true
-      installed_any_pl=1
-    fi
-  done
+if [[ -n "$pl_clean" ]]; then
+  # 同时兼容 1/2/3 与 a/e/v
+  if [[ "$pl_clean" == *1* || "$pl_clean" == *a* ]]; then
+    sb_plugin_install_official "argo" || true
+    installed_any_pl=1
+  fi
+  if [[ "$pl_clean" == *2* || "$pl_clean" == *e* ]]; then
+    sb_plugin_install_official "node-merge" || true
+    installed_any_pl=1
+  fi
+  if [[ "$pl_clean" == *3* || "$pl_clean" == *v* ]]; then
+    sb_plugin_install_official "vwarp" || true
+    installed_any_pl=1
+  fi
   if [[ "$installed_any_pl" -eq 1 ]]; then
     sb_apply_config || true
     sb_render_subscriptions || true
@@ -391,7 +419,7 @@ if [[ "$(sb_get '.protocols.vmess.enabled' 'false')" == "true" ]]; then
   fi
 fi
 
-# 安装完成总览 + 防火墙提示
+# 安装完成总览 + 防火墙一键放行询问
 echo ""
 printf '%s========================================================%s\n' "$GREEN" "$R"
 printf '                ✓ sbox-kit 安装完成！\n'
@@ -404,7 +432,7 @@ sb_firewall_hint 1 || true
 if [[ -t 0 ]]; then
   echo ""
   read -r -p "是否立即打开 sb 控制面板查看节点与二维码? [Y/n]: " open_sb || open_sb="n"
-  if [[ -z "$open_sb" || "$open_sb" =~ ^[Yy]$ ]]; then
+  if [[ -z "$open_sb" || "$(_sb_trim "$open_sb")" =~ ^[Yy]$ ]]; then
     exec "${SBOX_BIN_DIR}/sb"
   fi
 fi

@@ -3,7 +3,7 @@
 面向 **Debian / Ubuntu** 的轻量、极简、插件化 `sing-box` 部署与运维套件。
 
 - **极简纯净**：纯 Bash + 静态 `jq`（零 Python / PyYAML 依赖），128MiB NAT 小鸡与主力服务器共用同一套代码。
-- **礼貌不搞破坏**：不擅改 BBR/`sysctl`、不越权改服务器防火墙（按 TCP/UDP 清晰提示端口，UFW 可选一键放行）、不抢占 80/443、零广告、零遥测。
+- **礼貌不搞破坏**：不擅改 BBR/`sysctl`、不越权静默改防火墙（按 TCP/UDP 清晰提示端口，支持 UFW / firewalld / iptables / nftables 可选 `[y/N]` 放行节点端口）、不抢占 80/443、零广告、零遥测。
 - **配置统一管理**：所有设置集中在 `/etc/sbox-kit/profile.json`，改一处自动同步服务端配置与订阅文件；生效前先检查配置是否正确，升级内核失败自动还原旧版。
 - **5 选 N 现代协议**：`VLESS-Reality` · `Hysteria2` · `TUIC v5` · `AnyTLS` · `VMess-WS`（默认不强迫配 Argo；启用 Argo 插件后自动把 VMess 转为仅本机内部使用并输出加密节点）。
 - **核心与插件物理分离**：核心放 `/opt/sbox-kit/`，官方插件按需装入 `/etc/sbox-kit/plugins/official/`，自定义分流/订阅/工具插件放 `/etc/sbox-kit/plugins/custom/`，更新核心永不覆盖自定义插件。
@@ -47,5 +47,5 @@ bash ./install.sh --offline-src /path/to/sbox-kit
 ## 插件生态
 
 详见 [PLUGINS.md](./PLUGINS.md)：
-- **官方插件**（按需安装）：`argo`（`[a]` Argo 隧道与优选 IP）、`node-merge`（`[e]` 外部节点聚合与实测）、`vwarp`（`[v]` 赛风多国出口 / WARP 本地服务）。
+- **推荐插件**（按需安装）：`argo`（`[a]` Argo 隧道与优选 IP）、`node-merge`（`[e]` 外部节点聚合与实测）、`vwarp`（`[v]` 赛风多国出口 / WARP 本地服务）。
 - **自定义插件**：将 `.sh` 放入 `/etc/sbox-kit/plugins/custom/` 即可生效，仓库 `official-plugins/examples/` 提供开箱即用示例。

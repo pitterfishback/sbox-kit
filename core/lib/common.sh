@@ -255,7 +255,21 @@ sb_rand_port() {
   echo $(( (RANDOM % 40000) + 15000 ))
 }
 
-# 智能检测服务器防火墙并按 TCP / UDP 精准提示需放行端口（仅对 UFW 提供可选 y/N 礼貌放行，绝不越权改 nftables）
+_sb_nft_drop_input_chains() {
+  nft list ruleset 2>/dev/null | awk '
+    /^table / { fam=$2; tbl=$3; gsub(/\{$/, "", tbl) }
+    /^[[:space:]]*chain / { chn=$2; gsub(/\{$/, "", chn) }
+    /hook input/ && /policy drop/ { if (fam && tbl && chn) print fam, tbl, chn }
+  '
+}
+
+_sb_nft_port_allowed() {
+  local fam="$1" tbl="$2" chn="$3" proto="$4" port="$5"
+  nft list chain "$fam" "$tbl" "$chn" 2>/dev/null \
+    | grep -qE "${proto}[[:space:]]+dport[[:space:]]+(\{[^}]*\b${port}\b|${port}\b).*accept"
+}
+
+# 智能检测服务器防火墙并按 TCP / UDP 精准提示需放行端口（支持 UFW / firewalld / iptables / nftables 可选 y/N 一键放行节点端口，不动 SSH）
 sb_firewall_hint() {
   local allow_prompt="${1:-0}"
   [[ -f "$SBOX_PROFILE" ]] || return 0
@@ -266,31 +280,31 @@ sb_firewall_hint() {
     argo_on="1"
   fi
 
-  local tcp_list=() udp_list=() ufw_rules=() vmess_local="0" vmess_port=""
+  local tcp_list=() udp_list=() fw_rules=() vmess_local="0" vmess_port=""
   local p
   if [[ "$(sb_get '.protocols.vless.enabled')" == "true" ]]; then
     p="$(sb_get '.protocols.vless.port')"
-    tcp_list+=("${p}(VLESS)"); ufw_rules+=("${p}/tcp")
+    tcp_list+=("${p}(VLESS)"); fw_rules+=("${p}/tcp")
   fi
   if [[ "$(sb_get '.protocols.anytls.enabled')" == "true" ]]; then
     p="$(sb_get '.protocols.anytls.port')"
-    tcp_list+=("${p}(AnyTLS)"); ufw_rules+=("${p}/tcp")
+    tcp_list+=("${p}(AnyTLS)"); fw_rules+=("${p}/tcp")
   fi
   if [[ "$(sb_get '.protocols.vmess.enabled')" == "true" ]]; then
     vmess_port="$(sb_get '.protocols.vmess.port')"
     if [[ "$argo_on" == "1" ]]; then
       vmess_local="1"
     else
-      tcp_list+=("${vmess_port}(VMess)"); ufw_rules+=("${vmess_port}/tcp")
+      tcp_list+=("${vmess_port}(VMess)"); fw_rules+=("${vmess_port}/tcp")
     fi
   fi
   if [[ "$(sb_get '.protocols.hy2.enabled')" == "true" ]]; then
     p="$(sb_get '.protocols.hy2.port')"
-    udp_list+=("${p}(Hy2)"); ufw_rules+=("${p}/udp")
+    udp_list+=("${p}(Hy2)"); fw_rules+=("${p}/udp")
   fi
   if [[ "$(sb_get '.protocols.tuic5.enabled')" == "true" ]]; then
     p="$(sb_get '.protocols.tuic5.port')"
-    udp_list+=("${p}(TUIC5)"); ufw_rules+=("${p}/udp")
+    udp_list+=("${p}(TUIC5)"); fw_rules+=("${p}/udp")
   fi
 
   [[ ${#tcp_list[@]} -gt 0 || ${#udp_list[@]} -gt 0 || "$vmess_local" == "1" ]] || return 0
@@ -299,7 +313,7 @@ sb_firewall_hint() {
   local fw_type="none"
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "Status: active"; then
     fw_type="ufw"
-  elif systemctl is-active --quiet firewalld 2>/dev/null; then
+  elif systemctl is-active --quiet firewalld 2>/dev/null && command -v firewall-cmd >/dev/null 2>&1; then
     fw_type="firewalld"
   elif systemctl is-active --quiet nftables 2>/dev/null || (command -v nft >/dev/null 2>&1 && [[ "$(nft list ruleset 2>/dev/null | wc -l)" -gt 5 ]]); then
     fw_type="nftables"
@@ -309,11 +323,8 @@ sb_firewall_hint() {
 
   echo ""
   case "$fw_type" in
-    ufw)
-      printf '%s!%s 端口放行提示（检测到本机已开启 UFW 防火墙）：\n' "$YELLOW" "$R"
-      ;;
-    nftables|iptables|firewalld)
-      printf '%s!%s 端口放行提示（检测到本机已开启 %s 防火墙，为防误改现有规则，本脚本不会自动修改）：\n' "$YELLOW" "$R" "$fw_type"
+    ufw|firewalld|nftables|iptables)
+      printf '%s!%s 端口放行提示（检测到本机已开启 %s 防火墙）：\n' "$YELLOW" "$R" "$fw_type"
       ;;
     *)
       printf '%s●%s 端口放行提示（本机未检测到拦截型防火墙；如使用阿里云/甲骨文/AWS 等云商，请在网页安全组放行）：\n' "$CYAN" "$R"
@@ -337,17 +348,97 @@ sb_firewall_hint() {
     printf '    备注     : VMess (127.0.0.1:%s) 仅本机内部供 Argo 使用，无需对外开放。\n' "$vmess_port"
   fi
 
-  if [[ "$fw_type" == "ufw" && "$allow_prompt" == "1" && ${#ufw_rules[@]} -gt 0 && -t 0 ]]; then
-    local yn=""
-    read -r -p "是否自动执行 ufw allow 放行以上节点端口（不动 SSH）? [y/N]: " yn || true
-    if [[ "$yn" =~ ^[Yy]$ ]]; then
-      local r
-      for r in "${ufw_rules[@]}"; do
-        ufw allow "$r" >/dev/null 2>&1 || true
+  [[ "$allow_prompt" == "1" && ${#fw_rules[@]} -gt 0 && -t 0 && "$fw_type" != "none" ]] || return 0
+
+  # 对于 nftables，先检测是否所有端口均已放行
+  local nft_chains=()
+  if [[ "$fw_type" == "nftables" ]]; then
+    local line
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && nft_chains+=("$line")
+    done < <(_sb_nft_drop_input_chains)
+
+    if [[ ${#nft_chains[@]} -eq 0 ]]; then
+      sb_info "未检测到默认丢弃型 nftables input 链，如需手动放行请按上方端口配置规则。"
+      return 0
+    fi
+
+    local missing_any=0 r rp rproto fam tbl chn
+    for r in "${fw_rules[@]}"; do
+      rp="${r%/*}"; rproto="${r#*/}"
+      for line in "${nft_chains[@]}"; do
+        read -r fam tbl chn <<< "$line"
+        if ! _sb_nft_port_allowed "$fam" "$tbl" "$chn" "$rproto" "$rp"; then
+          missing_any=1
+          break 2
+        fi
       done
-      sb_ok "已通过 UFW 放行: ${ufw_rules[*]}"
+    done
+    if [[ "$missing_any" -eq 0 ]]; then
+      sb_ok "以上节点端口均已在当前 nftables 中放行，无需重复操作。"
+      return 0
     fi
   fi
+
+  local yn=""
+  read -r -p "是否一键放行以上全部节点端口（仅开本套件端口，不动 SSH 与现有规则）? [y/N]: " yn || true
+  yn="$(_sb_trim "$yn")"
+  [[ "$yn" =~ ^[Yy]$ ]] || return 0
+
+  local r rp rproto
+  case "$fw_type" in
+    ufw)
+      for r in "${fw_rules[@]}"; do
+        ufw allow "$r" >/dev/null 2>&1 || true
+      done
+      sb_ok "已通过 UFW 永久放行: ${fw_rules[*]}"
+      ;;
+    firewalld)
+      for r in "${fw_rules[@]}"; do
+        firewall-cmd --permanent --add-port="$r" >/dev/null 2>&1 || true
+      done
+      firewall-cmd --reload >/dev/null 2>&1 || true
+      sb_ok "已通过 firewalld 永久放行: ${fw_rules[*]}"
+      ;;
+    iptables)
+      for r in "${fw_rules[@]}"; do
+        rp="${r%/*}"; rproto="${r#*/}"
+        iptables -C INPUT -p "$rproto" --dport "$rp" -j ACCEPT 2>/dev/null \
+          || iptables -I INPUT -p "$rproto" --dport "$rp" -j ACCEPT 2>/dev/null || true
+        if command -v ip6tables >/dev/null 2>&1; then
+          ip6tables -C INPUT -p "$rproto" --dport "$rp" -j ACCEPT 2>/dev/null \
+            || ip6tables -I INPUT -p "$rproto" --dport "$rp" -j ACCEPT 2>/dev/null || true
+        fi
+      done
+      if command -v netfilter-persistent >/dev/null 2>&1; then
+        netfilter-persistent save >/dev/null 2>&1 || true
+        sb_ok "已通过 iptables 放行并保存: ${fw_rules[*]}"
+      else
+        sb_ok "已通过 iptables 放行（当前运行态立即生效）: ${fw_rules[*]}"
+        sb_info "提示：重启服务器后如需保留，请通过您的防火墙持久化工具保存规则。"
+      fi
+      ;;
+    nftables)
+      local added=() line fam tbl chn
+      for r in "${fw_rules[@]}"; do
+        rp="${r%/*}"; rproto="${r#*/}"
+        for line in "${nft_chains[@]}"; do
+          read -r fam tbl chn <<< "$line"
+          if ! _sb_nft_port_allowed "$fam" "$tbl" "$chn" "$rproto" "$rp"; then
+            if nft add rule "$fam" "$tbl" "$chn" "$rproto" dport "$rp" accept 2>/dev/null; then
+              added+=("$r")
+            fi
+          fi
+        done
+      done
+      if [[ ${#added[@]} -gt 0 ]]; then
+        sb_ok "已在当前运行态 nftables 放行（立即生效，未改写 /etc/nftables.conf）: ${added[*]}"
+        sb_info "提示：重启服务器后如需永久生效，请顺手将上述端口写入 /etc/nftables.conf。"
+      else
+        sb_warn "未新增 nftables 规则，请检查当前规则集权限或手动放行。"
+      fi
+      ;;
+  esac
 }
 
 sb_gen_self_signed_cert() {

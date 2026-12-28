@@ -251,17 +251,30 @@ menu_nodes_and_sub() {
         ;;
       2) sb_sync_all || true ;;
       3)
-        local f_fl f_v2 f_sb new_fmts=()
-        read -r -p "生成 Mihomo / Clash 订阅 (clmi.yaml，适用 FlClash/Verge/Stash)? [Y/n]: " f_fl || continue
-        [[ -z "$f_fl" || "$f_fl" =~ ^[Yy]$ ]] && new_fmts+=("flclash")
-        read -r -p "生成 通用链接订阅 (sub.txt，适用 小火箭/v2rayN/NekoBox)? [y/N]: " f_v2 || continue
-        [[ "$f_v2" =~ ^[Yy]$ ]] && new_fmts+=("v2ray")
-        read -r -p "生成 sing-box 原生订阅 (sbox.json，适用 sing-box 客户端)? [y/N]: " f_sb || continue
-        [[ "$f_sb" =~ ^[Yy]$ ]] && new_fmts+=("singbox")
-        local jarr="[]"
-        if [[ ${#new_fmts[@]} -gt 0 ]]; then
-          jarr="$(printf '%s\n' "${new_fmts[@]}" | "$JQ_BIN" -R . | "$JQ_BIN" -s .)"
+        echo ""
+        printf '  %s[1]%s Mihomo      clmi.yaml（FlClash / Clash Verge / Stash）\n' "$CYAN" "$R"
+        printf '  %s[2]%s 通用链接    sub.txt（Shadowrocket / v2rayN / NekoBox）\n' "$CYAN" "$R"
+        printf '  %s[3]%s sing-box    sbox.json（sing-box 原生客户端）\n' "$CYAN" "$R"
+        local fraw="" fclean="" new_fmts=()
+        read -r -p "请输入编号（可多选如 1、2、12 或 123，输入 0 关闭全部，回车取消）: " fraw || continue
+        fraw="$(_sb_trim "$fraw")"
+        [[ -n "$fraw" ]] || continue
+        if [[ "$fraw" == "0" ]]; then
+          sb_set '.subscription.formats = []'
+          sb_render_subscriptions || true
+          sb_ok "已关闭所有订阅文件输出（仍可查看单节点链接）。"
+          continue
         fi
+        fclean="$(printf '%s' "$fraw" | tr -d ' ,/+-' | sed 's/[、，]//g')"
+        if [[ ! "$fclean" =~ ^[1-3]+$ ]]; then
+          sb_warn "输入无效，请输入 1~3 的数字组合（如 1、2、12 或 123）。"
+          continue
+        fi
+        [[ "$fclean" == *1* ]] && new_fmts+=("flclash")
+        [[ "$fclean" == *2* ]] && new_fmts+=("v2ray")
+        [[ "$fclean" == *3* ]] && new_fmts+=("singbox")
+        local jarr
+        jarr="$(printf '%s\n' "${new_fmts[@]}" | "$JQ_BIN" -R . | "$JQ_BIN" -s .)"
         sb_set --argjson fmts "$jarr" '.subscription.formats = $fmts'
         sb_render_subscriptions || true
         sb_ok "订阅格式已更新！"
@@ -694,7 +707,7 @@ run_main_menu() {
     _sb_menu_row "1" "$CYAN" "节点订阅" "看链接与订阅 / 扫码 / 刷新 / 格式与托管" "$max_kw"
     _sb_menu_row "2" "$CYAN" "协议参数" "增删 5 协议 / 改端口(NAT) / UUID·SNI / 证书" "$max_kw"
     _sb_menu_row "3" "$CYAN" "内核升级" "检查并安全升级 (失败自动还原旧版)" "$max_kw"
-    _sb_menu_row "4" "$CYAN" "插件管理" "开关官方插件 / 新增·管理自定义插件" "$max_kw"
+    _sb_menu_row "4" "$CYAN" "插件管理" "开关推荐插件 / 新增·管理自定义插件" "$max_kw"
     _sb_menu_row "5" "$CYAN" "网络体检" "节点测速 / 送中检测 / 访问外网 IP 策略" "$max_kw"
     _sb_menu_row "6" "$CYAN" "服务维护" "重启服务 / 看报错日志 / 备份配置 / 彻底卸载" "$max_kw"
 
