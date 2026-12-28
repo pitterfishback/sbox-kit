@@ -10,7 +10,7 @@ SBOX_BIN_DIR="${SBOX_BIN_DIR:-/usr/local/bin}"
 SBOX_BAK_DIR="${SBOX_BAK_DIR:-/var/backups/sbox-kit}"
 SBOX_SYSTEMD_DIR="${SBOX_SYSTEMD_DIR:-/etc/systemd/system}"
 SBOX_OFFICIAL_SRC="${SBOX_OFFICIAL_SRC:-$SBOX_CORE_DIR/official-plugins-cache}"
-SBOX_REPO_RAW="${SBOX_REPO_RAW:-https://raw.githubusercontent.com/your-user/sbox-kit/main}"
+SBOX_REPO_RAW="${SBOX_REPO_RAW:-https://raw.githubusercontent.com/pitterfishback/sbox-kit/main}"
 
 SBOX_PROFILE="$SBOX_ETC_DIR/profile.json"
 SBOX_CONFIG="$SBOX_ETC_DIR/config.json"

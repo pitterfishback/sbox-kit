@@ -13,7 +13,7 @@
 ## 一键安装
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/<your-user>/sbox-kit/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/pitterfishback/sbox-kit/main/install.sh)
 ```
 
 本地离线测试安装：

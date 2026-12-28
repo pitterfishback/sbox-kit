@@ -2,7 +2,7 @@
 # sbox-kit install.sh - 面向 Debian / Ubuntu 的极简一键安装引导脚本
 set -euo pipefail
 
-REPO_RAW="${SBOX_REPO_RAW:-https://raw.githubusercontent.com/your-user/sbox-kit/main}"
+REPO_RAW="${SBOX_REPO_RAW:-https://raw.githubusercontent.com/pitterfishback/sbox-kit/main}"
 OFFLINE_SRC=""
 NON_INTERACTIVE="0"
 
