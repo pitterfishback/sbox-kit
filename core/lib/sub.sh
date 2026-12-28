@@ -146,59 +146,66 @@ EOF
   } > "$out_file"
 }
 
+# 按节点输出 "名称<TAB>分享链接"（单次 jq 遍历，确保名称与链接严格一一对应）
+sb_render_named_links() {
+  local nodes_json="$1"
+  "$JQ_BIN" -r '
+    def hostfmt: if (test(":") and (startswith("[") | not)) then "[" + . + "]" else . end;
+    def to_uri:
+      if .type == "vless" then
+        "vless://" + .uuid + "@" + (.server | hostfmt) + ":" + (.port | tostring)
+        + "?encryption=none&flow=" + (.flow // "xtls-rprx-vision")
+        + "&security=reality&sni=" + ((.servername // "www.apple.com") | @uri)
+        + "&fp=" + ((.["client-fingerprint"] // "chrome") | @uri)
+        + "&pbk=" + ((.["reality-opts"]["public-key"] // "") | @uri)
+        + "&sid=" + ((.["reality-opts"]["short-id"] // "") | @uri)
+        + "&type=tcp#" + (.name | @uri)
+      elif .type == "hysteria2" then
+        "hysteria2://" + (.password | @uri) + "@" + (.server | hostfmt) + ":" + (.port | tostring)
+        + "?sni=" + ((.sni // "www.bing.com") | @uri)
+        + "&insecure=" + (if (.["skip-cert-verify"] // true) then "1" else "0" end)
+        + "#" + (.name | @uri)
+      elif .type == "tuic" then
+        "tuic://" + .uuid + ":" + (.password | @uri) + "@" + (.server | hostfmt) + ":" + (.port | tostring)
+        + "?congestion_control=" + (.["congestion-controller"] // "bbr")
+        + "&alpn=h3&sni=" + ((.sni // "www.bing.com") | @uri)
+        + "&udp_relay_mode=" + (.["udp-relay-mode"] // "native")
+        + "&allow_insecure=" + (if (.["skip-cert-verify"] // true) then "1" else "0" end)
+        + "#" + (.name | @uri)
+      elif .type == "anytls" then
+        "anytls://" + (.password | @uri) + "@" + (.server | hostfmt) + ":" + (.port | tostring)
+        + "?sni=" + ((.sni // "www.bing.com") | @uri)
+        + "&insecure=" + (if (.["skip-cert-verify"] // true) then "1" else "0" end)
+        + "#" + (.name | @uri)
+      elif .type == "vmess" then
+        "vmess://" + (
+          {
+            v: "2",
+            ps: .name,
+            add: .server,
+            port: (.port | tostring),
+            id: .uuid,
+            aid: ((.alterId // 0) | tostring),
+            net: (.network // "ws"),
+            type: "none",
+            host: (.["ws-opts"].headers.Host // ""),
+            path: (.["ws-opts"].path // "/"),
+            tls: (if (.tls // false) then "tls" else "" end),
+            sni: (.servername // ""),
+            fp: (.["client-fingerprint"] // "chrome")
+          } | tojson | @base64
+        )
+      else empty end;
+    .[] | (.name | gsub("[\t\r\n]"; " ")) as $n | to_uri as $u | "\($n)\t\($u)"
+  ' "$nodes_json"
+}
+
 # 生成单节点分享链接（links.txt）与 Base64 订阅（sub.txt）
 _sb_render_v2ray_links() {
   local nodes_json="$1"
   local links_file="$2"
   local sub_file="$3"
-  "$JQ_BIN" -r '
-    def hostfmt: if (test(":") and (startswith("[") | not)) then "[" + . + "]" else . end;
-    .[] |
-    if .type == "vless" then
-      "vless://" + .uuid + "@" + (.server | hostfmt) + ":" + (.port | tostring)
-      + "?encryption=none&flow=" + (.flow // "xtls-rprx-vision")
-      + "&security=reality&sni=" + ((.servername // "www.apple.com") | @uri)
-      + "&fp=" + ((.["client-fingerprint"] // "chrome") | @uri)
-      + "&pbk=" + ((.["reality-opts"]["public-key"] // "") | @uri)
-      + "&sid=" + ((.["reality-opts"]["short-id"] // "") | @uri)
-      + "&type=tcp#" + (.name | @uri)
-    elif .type == "hysteria2" then
-      "hysteria2://" + (.password | @uri) + "@" + (.server | hostfmt) + ":" + (.port | tostring)
-      + "?sni=" + ((.sni // "www.bing.com") | @uri)
-      + "&insecure=" + (if (.["skip-cert-verify"] // true) then "1" else "0" end)
-      + "#" + (.name | @uri)
-    elif .type == "tuic" then
-      "tuic://" + .uuid + ":" + (.password | @uri) + "@" + (.server | hostfmt) + ":" + (.port | tostring)
-      + "?congestion_control=" + (.["congestion-controller"] // "bbr")
-      + "&alpn=h3&sni=" + ((.sni // "www.bing.com") | @uri)
-      + "&udp_relay_mode=" + (.["udp-relay-mode"] // "native")
-      + "&allow_insecure=" + (if (.["skip-cert-verify"] // true) then "1" else "0" end)
-      + "#" + (.name | @uri)
-    elif .type == "anytls" then
-      "anytls://" + (.password | @uri) + "@" + (.server | hostfmt) + ":" + (.port | tostring)
-      + "?sni=" + ((.sni // "www.bing.com") | @uri)
-      + "&insecure=" + (if (.["skip-cert-verify"] // true) then "1" else "0" end)
-      + "#" + (.name | @uri)
-    elif .type == "vmess" then
-      "vmess://" + (
-        {
-          v: "2",
-          ps: .name,
-          add: .server,
-          port: (.port | tostring),
-          id: .uuid,
-          aid: ((.alterId // 0) | tostring),
-          net: (.network // "ws"),
-          type: "none",
-          host: (.["ws-opts"].headers.Host // ""),
-          path: (.["ws-opts"].path // "/"),
-          tls: (if (.tls // false) then "tls" else "" end),
-          sni: (.servername // ""),
-          fp: (.["client-fingerprint"] // "chrome")
-        } | tojson | @base64
-      )
-    else empty end
-  ' "$nodes_json" > "$links_file"
+  sb_render_named_links "$nodes_json" | cut -f2- > "$links_file"
   base64 -w 0 "$links_file" > "$sub_file"
 }
 
@@ -220,8 +227,8 @@ _sb_render_sbox_client() {
       elif .type == "hysteria2" then {
         type: "hysteria2", tag: .name, server: .server, server_port: (.port | tonumber),
         password: .password,
-        up_mbps: ((.up // "50") | tostring | capture("(?<n>[0-9]+)").n | tonumber),
-        down_mbps: ((.down // "100") | tostring | capture("(?<n>[0-9]+)").n | tonumber),
+        up_mbps: ([((.up // "") | tostring | capture("(?<n>[0-9]+)").n | tonumber)][0] // 50),
+        down_mbps: ([((.down // "") | tostring | capture("(?<n>[0-9]+)").n | tonumber)][0] // 100),
         tls: { enabled: true, server_name: (.sni // "www.bing.com"), insecure: (.["skip-cert-verify"] // true), alpn: ["h3"] }
       }
       elif .type == "tuic" then {
@@ -314,9 +321,11 @@ sb_build_base_nodes_json() {
     *) # dual (V6 + V4 双栈)
       if [[ -n "$domain" ]]; then
         primary_addr="$domain"
-        if [[ -n "$v4_addr" && "$domain" != "$v4_addr" ]]; then
+        if [[ -n "$v6_addr" && -n "$v4_addr" && "$domain" != "$v4_addr" ]]; then
           primary_suf=" · V6"
           secondary_v4="$v4_addr"
+        elif [[ -z "$v6_addr" ]]; then
+          primary_is_v4="true"
         fi
       elif [[ -n "$v6_addr" && -n "$v4_addr" ]]; then
         primary_addr="$v6_addr"
@@ -422,7 +431,7 @@ sb_build_base_nodes_json() {
       name: "🌐 VMess-WS",
       type: "vmess",
       server: (if ($v4addr != "") then $v4addr else $paddr end),
-      port: port_of($p.protocols.vmess; true),
+      port: port_of($p.protocols.vmess; (if ($v4addr != "") then true else $piv4 end)),
       uuid: $uuid,
       alterId: 0,
       cipher: "auto",
@@ -447,7 +456,7 @@ sb_render_subscriptions() {
   tok="$(sb_get '.subscription.token')"
   if [[ -z "$tok" ]]; then
     tok="$(sb_gen_uuid)"
-    sb_set ".subscription.token = \"$tok\""
+    sb_set --arg t "$tok" '.subscription.token = $t'
   fi
   sub_dir="$SBOX_SUB_PUBLIC_DIR/$tok"
   mkdir -p "$sub_dir"
@@ -522,6 +531,14 @@ sb_probe_nodes_json() {
   local pid=""
   trap '[[ -n "${pid:-}" ]] && kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null || true; rm -rf "'"${tmpdir}"'"; trap - RETURN' RETURN
 
+  # 仅筛选支持测速的协议类型，避免不支持的外部节点导致测速内核启动失败
+  "$JQ_BIN" '[.[] | select(.type == "vless" or .type == "hysteria2" or .type == "tuic" or .type == "anytls" or .type == "vmess")]' "$nodes_json" > "$tmpdir/valid_nodes.json"
+  count="$("$JQ_BIN" 'length' "$tmpdir/valid_nodes.json" 2>/dev/null || echo 0)"
+  if [[ "$count" -eq 0 ]]; then
+    sb_warn "没有可测试的受支持协议节点。"
+    return 0
+  fi
+
   # 构建多入口临时客户端配置
   "$JQ_BIN" --argjson base "$base_port" '
     def to_ob($tag):
@@ -574,7 +591,7 @@ sb_probe_nodes_json() {
         final: "direct"
       }
     }
-  ' "$nodes_json" > "$tmpdir/client.json"
+  ' "$tmpdir/valid_nodes.json" > "$tmpdir/client.json"
 
   env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
     "$SING_BOX_BIN" run -c "$tmpdir/client.json" >"$tmpdir/sb.log" 2>&1 &
@@ -590,17 +607,19 @@ sb_probe_nodes_json() {
   for ((i = 0; i < count; i++)); do
     local p=$((base_port + i))
     local nname
-    nname="$("$JQ_BIN" -r ".[$i].name" "$nodes_json")"
+    nname="$("$JQ_BIN" -r ".[$i].name" "$tmpdir/valid_nodes.json")"
     (
       local t0 t1 ms code out_ip
       t0="$(date +%s%3N)"
-      code="$(env -u http_proxy -u https_proxy -u all_proxy curl -s --socks5-hostname "127.0.0.1:${p}" \
+      code="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+        curl -s --socks5-hostname "127.0.0.1:${p}" \
         --connect-timeout 6 --max-time 10 -o /dev/null -w '%{http_code}' https://www.google.com/generate_204 2>/dev/null || echo 000)"
       t1="$(date +%s%3N)"
       ms=$((t1 - t0))
       out_ip=""
       if [[ "$code" == "204" ]]; then
-        out_ip="$(env -u http_proxy -u https_proxy -u all_proxy curl -s --socks5-hostname "127.0.0.1:${p}" \
+        out_ip="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+          curl -s --socks5-hostname "127.0.0.1:${p}" \
           --connect-timeout 5 --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | awk -F= '$1=="ip"{print $2}' || true)"
       fi
       printf '%s|%s|%s|%s\n' "$nname" "$code" "$ms" "${out_ip:-?}" > "$tmpdir/res_${i}.txt"
@@ -612,16 +631,18 @@ sb_probe_nodes_json() {
   wait "$pid" 2>/dev/null || true
   pid=""
 
-  local ok_cnt=0
+  local ok_cnt=0 dw sp
   for ((i = 0; i < count; i++)); do
     local line nname code ms out_ip
     line="$(cat "$tmpdir/res_${i}.txt" 2>/dev/null || echo "?|000|0|?")"
     IFS='|' read -r nname code ms out_ip <<< "$line"
+    dw="$(_sb_display_width "$nname")"
+    sp=$((22 - dw)); [[ "$sp" -lt 2 ]] && sp=2
     if [[ "$code" == "204" ]]; then
       ok_cnt=$((ok_cnt + 1))
-      printf '  %s✓%s %-24s  HTTP %s  %4dms  出口: %s\n' "$GREEN" "$R" "$nname" "$code" "$ms" "$out_ip"
+      printf '  %s✓%s %s%*sHTTP %s  %4dms  出口: %s\n' "$GREEN" "$R" "$nname" "$sp" "" "$code" "$ms" "$out_ip"
     else
-      printf '  %s✗%s %-24s  HTTP %s  %4dms  %s不可用%s\n' "$RED" "$R" "$nname" "$code" "$ms" "$RED" "$R"
+      printf '  %s✗%s %s%*sHTTP %s  %4dms  %s不可用%s\n' "$RED" "$R" "$nname" "$sp" "" "$code" "$ms" "$RED" "$R"
     fi
   done
   printf '\n  结果汇总：%d / %d 通过\n' "$ok_cnt" "$count"

@@ -70,26 +70,6 @@ _sb_sub_summary_text() {
   fi
 }
 
-# 纯 Bash 精确计算 UTF-8 中英文混排终端显示列宽（零外部进程）
-_sb_display_width() {
-  local s="$1" chars bytes
-  chars=${#s}
-  bytes="$(LC_ALL=C printf '%s' "$s" | wc -c)"
-  echo $(( chars + (bytes - chars) / 2 ))
-}
-
-_sb_trim() {
-  local s="$1"
-  s="${s#"${s%%[![:space:]]*}"}"
-  s="${s%"${s##*[![:space:]]}"}"
-  printf '%s' "$s"
-}
-
-_sb_pause() {
-  [[ -t 0 ]] || return 0
-  read -r -p "${DIM}按回车继续...${R}" _ || true
-}
-
 _sb_menu_row() {
   local key="$1" color="$2" title="$3" desc="$4" key_w="${5:-1}"
   local kpad=$((key_w - ${#key}))
@@ -174,9 +154,12 @@ menu_qr_share() {
       [[ -f "$sub_dir/sbox.json" ]] && { sub_labels+=("sing-box 原生订阅"); sub_urls+=("${pub_url%/}/${tok}/sbox.json"); }
     fi
 
-    local node_names=() node_links=() ln
-    while IFS= read -r ln; do [[ -n "$ln" ]] && node_names+=("$ln"); done < <("$JQ_BIN" -r '.[].name' "$SBOX_DATA_DIR/rendered-nodes.json" 2>/dev/null || true)
-    while IFS= read -r ln; do [[ -n "$ln" ]] && node_links+=("$ln"); done < "$SBOX_DATA_DIR/links.txt"
+    local node_names=() node_links=() nm ln
+    while IFS=$'\t' read -r nm ln; do
+      [[ -n "$ln" ]] || continue
+      node_names+=("$nm")
+      node_links+=("$ln")
+    done < <(sb_render_named_links "$SBOX_DATA_DIR/rendered-nodes.json" 2>/dev/null || true)
 
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
@@ -266,7 +249,7 @@ menu_nodes_and_sub() {
         fi
         _sb_pause
         ;;
-      2) sb_sync_all ;;
+      2) sb_sync_all || true ;;
       3)
         local f_fl f_v2 f_sb new_fmts=()
         read -r -p "生成 Mihomo / Clash 订阅 (clmi.yaml，适用 FlClash/Verge/Stash)? [Y/n]: " f_fl || continue
@@ -279,8 +262,8 @@ menu_nodes_and_sub() {
         if [[ ${#new_fmts[@]} -gt 0 ]]; then
           jarr="$(printf '%s\n' "${new_fmts[@]}" | "$JQ_BIN" -R . | "$JQ_BIN" -s .)"
         fi
-        sb_set ".subscription.formats = $jarr"
-        sb_render_subscriptions
+        sb_set --argjson fmts "$jarr" '.subscription.formats = $fmts'
+        sb_render_subscriptions || true
         sb_ok "订阅格式已更新！"
         ;;
       4)
@@ -288,18 +271,28 @@ menu_nodes_and_sub() {
         printf '  [2] 交给已有网站程序托管 (如 Caddy / Nginx，0 额外进程)\n'
         local hm=""
         read -r -p "选择托管方式 [1-2]: " hm || continue
+        hm="$(_sb_trim "$hm")"
         if [[ "$hm" == "1" ]]; then
           sb_set '.subscription.hosting = "none"'
           sb_ok "已设为仅本机保存。"
         elif [[ "$hm" == "2" ]]; then
-          local u=""
+          local u="" host_disp=""
           read -r -p "请输入公网订阅域名（如 https://sub.example.com，留空不改）: " u || continue
+          u="$(_sb_trim "$u")"
+          u="${u%/}"
           sb_set '.subscription.hosting = "static_dir"'
-          [[ -n "$u" ]] && sb_set ".subscription.public_url = \"$u\""
+          if [[ -n "$u" ]]; then
+            sb_set --arg u "$u" '.subscription.public_url = $u'
+          else
+            u="$(sb_get '.subscription.public_url' 'https://sub.example.com')"
+          fi
+          host_disp="${u#https://}"
+          host_disp="${host_disp#http://}"
+          host_disp="${host_disp%%/*}"
           sb_ok "已设为交给已有网站程序托管，Caddy 参考配置："
           cat <<EOF
 
-  ${u#https://} {
+  ${host_disp:-sub.example.com} {
       @subfile path_regexp ^/[0-9a-fA-F-]+/(clmi\.yaml|sub\.txt|links\.txt|sbox\.json)$
       handle @subfile {
           root * ${SBOX_SUB_PUBLIC_DIR}
@@ -310,6 +303,7 @@ menu_nodes_and_sub() {
       }
   }
 EOF
+          _sb_pause
         fi
         ;;
       5)
@@ -318,14 +312,15 @@ EOF
         printf '  [3] 双栈 V6 + V4 (同时生成两套节点，互为备用)\n'
         local sm=""
         read -r -p "选择节点地址模式 [1-3]: " sm || continue
+        sm="$(_sb_trim "$sm")"
         case "$sm" in
-          1) sb_set '.host.node_stack = "v6_only" | .host.dual_stack = false' && sb_render_subscriptions && sb_ok "已切换为：仅 IPv6 节点（订阅已刷新）" ;;
-          2) sb_set '.host.node_stack = "v4_only" | .host.dual_stack = false' && sb_render_subscriptions && sb_ok "已切换为：仅 IPv4 节点（订阅已刷新）" ;;
-          3) sb_set '.host.node_stack = "dual" | .host.dual_stack = true' && sb_render_subscriptions && sb_ok "已切换为：双栈 V6 + V4 节点（订阅已刷新）" ;;
+          1) sb_set '.host.node_stack = "v6_only" | .host.dual_stack = false' && (sb_render_subscriptions || true) && sb_ok "已切换为：仅 IPv6 节点（订阅已刷新）" ;;
+          2) sb_set '.host.node_stack = "v4_only" | .host.dual_stack = false' && (sb_render_subscriptions || true) && sb_ok "已切换为：仅 IPv4 节点（订阅已刷新）" ;;
+          3) sb_set '.host.node_stack = "dual" | .host.dual_stack = true' && (sb_render_subscriptions || true) && sb_ok "已切换为：双栈 V6 + V4 节点（订阅已刷新）" ;;
           *) sb_warn "无效选择" ;;
         esac
         ;;
-      6) menu_qr_share ;;
+      6) menu_qr_share || true ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;
     esac
@@ -373,72 +368,93 @@ menu_protocols() {
         local cur next
         cur="$(sb_get ".protocols.${target}.enabled" "false")"
         [[ "$cur" == "true" ]] && next="false" || next="true"
-        sb_set ".protocols.${target}.enabled = ${next}"
-        sb_sync_all
-        if [[ "$target" == "vmess" && "$next" == "true" ]] && ! sb_plugin_is_enabled argo official; then
-          sb_warn "当前 VMess 为无 TLS 基础模式，适合套 CDN 回源，建议勿国内长期裸 IP 直连。"
+        sb_set --arg t "$target" --argjson v "$next" '.protocols[$t].enabled = $v'
+        if sb_sync_all; then
+          if [[ "$target" == "vmess" && "$next" == "true" ]] && ! sb_plugin_is_enabled argo official; then
+            sb_warn "当前 VMess 为无 TLS 基础模式，适合套 CDN 回源，建议勿国内长期裸 IP 直连。"
+          fi
+          if [[ "$next" == "true" ]]; then
+            sb_firewall_hint 1 || true
+          fi
+        else
+          sb_set --arg t "$target" --argjson v "$cur" '.protocols[$t].enabled = $v'
+          sb_warn "切换协议未能生效，已恢复原配置。"
         fi
-        [[ "$next" == "true" ]] && sb_firewall_hint 1
         ;;
       2)
-        local target="" old_p new_p new_ext
+        local target="" old_p old_ext new_p new_ext
         target="$(_sb_pick_proto '修改哪项协议端口')" || continue
         old_p="$(sb_get ".protocols.${target}.port")"
+        old_ext="$(sb_get ".protocols.${target}.ext_port" "$old_p")"
         read -r -p "输入新的监听端口 (当前 ${old_p}，留空取消): " new_p || continue
         new_p="$(_sb_trim "$new_p")"
         [[ -n "$new_p" ]] || continue
-        [[ "$new_p" =~ ^[0-9]+$ && "$new_p" -ge 1 && "$new_p" -le 65535 ]] || { sb_err "端口无效 (需 1~65535)"; continue; }
+        sb_valid_port "$new_p" || { sb_err "端口无效 (需 1~65535)"; continue; }
         new_ext="$new_p"
         if [[ "$is_nat" == "true" ]]; then
           read -r -p "NAT 面板外部映射端口 (回车同监听端口 ${new_p}): " new_ext || continue
           new_ext="$(_sb_trim "$new_ext")"
           [[ -z "$new_ext" ]] && new_ext="$new_p"
-          [[ "$new_ext" =~ ^[0-9]+$ && "$new_ext" -ge 1 && "$new_ext" -le 65535 ]] || { sb_err "外部端口无效"; continue; }
+          sb_valid_port "$new_ext" || { sb_err "外部端口无效 (需 1~65535)"; continue; }
         fi
-        sb_set ".protocols.${target}.port = ${new_p} | .protocols.${target}.ext_port = ${new_ext}"
-        sb_sync_all
-        sb_info "端口已变更 (${old_p} → ${new_p})，如需回收旧端口请手动从防火墙移除。"
-        sb_firewall_hint 1
+        sb_set --arg t "$target" --argjson p "$new_p" --argjson ep "$new_ext" '.protocols[$t].port = $p | .protocols[$t].ext_port = $ep'
+        if sb_sync_all; then
+          sb_info "端口已变更 (${old_p} → ${new_p})，如需回收旧端口请手动从防火墙移除。"
+          sb_firewall_hint 1 || true
+        else
+          sb_set --arg t "$target" --argjson p "$old_p" --argjson ep "$old_ext" '.protocols[$t].port = $p | .protocols[$t].ext_port = $ep'
+          sb_warn "新端口未能生效（可能被其他程序占用），已还原为原端口 ${old_p}。"
+        fi
         ;;
       3)
         local nsni=""
         read -r -p "输入新的 Reality SNI 域名 (当前 $(sb_get '.protocols.vless.sni')): " nsni || continue
+        nsni="$(_sb_trim "$nsni")"
         if sb_validate_host "$nsni"; then
-          sb_set ".protocols.vless.sni = \"${nsni}\""
-          sb_sync_all
+          sb_set --arg s "$nsni" '.protocols.vless.sni = $s'
+          sb_sync_all || true
         else
           sb_err "域名格式无效"
         fi
         ;;
       4)
+        local yn=""
         read -r -p "确认重新生成全局 UUID 与密码？（旧客户端需刷新订阅）[y/N]: " yn || continue
         if [[ "$yn" =~ ^[Yy]$ ]]; then
           local nu np
           nu="$(sb_gen_uuid)"
           np="$(sb_gen_uuid)"
-          sb_set ".auth.uuid = \"${nu}\" | .auth.password = \"${np}\""
-          sb_sync_all
+          sb_set --arg u "$nu" --arg p "$np" '.auth.uuid = $u | .auth.password = $p'
+          sb_sync_all || true
         fi
         ;;
       5)
         printf '  [1] 重新签发 10 年自签证书\n  [2] 指定本机已有真证书路径 (免 skip-cert-verify)\n'
         local cm=""
         read -r -p "选择 [1-2]: " cm || continue
+        cm="$(_sb_trim "$cm")"
         if [[ "$cm" == "1" ]]; then
           local cn=""
           read -r -p "自签证书 SNI (回车默认 www.bing.com): " cn || continue
+          cn="$(_sb_trim "$cn")"
           cn="${cn:-www.bing.com}"
-          sb_gen_self_signed_cert "$cn"
-          sb_set ".certs.mode = \"self_signed\" | .certs.sni = \"${cn}\""
-          sb_sync_all
+          if sb_validate_host "$cn"; then
+            sb_gen_self_signed_cert "$cn"
+            sb_set --arg s "$cn" '.certs.mode = "self_signed" | .certs.sni = $s'
+            sb_sync_all || true
+          else
+            sb_err "SNI 域名格式无效"
+          fi
         elif [[ "$cm" == "2" ]]; then
           local cp="" kp="" sn=""
           read -r -p "证书路径 (cert.pem): " cp || continue
           read -r -p "私钥路径 (private.key): " kp || continue
           read -r -p "对应证书域名 (SNI): " sn || continue
+          cp="$(_sb_trim "$cp")"; kp="$(_sb_trim "$kp")"; sn="$(_sb_trim "$sn")"
           if [[ -f "$cp" && -f "$kp" ]] && sb_validate_host "$sn"; then
-            sb_set ".certs.mode = \"custom\" | .certs.cert_path = \"${cp}\" | .certs.key_path = \"${kp}\" | .certs.sni = \"${sn}\""
-            sb_sync_all
+            sb_set --arg c "$cp" --arg k "$kp" --arg s "$sn" \
+              '.certs.mode = "custom" | .certs.cert_path = $c | .certs.key_path = $k | .certs.sni = $s'
+            sb_sync_all || true
           else
             sb_err "证书文件不存在或域名无效"
           fi
@@ -508,12 +524,13 @@ menu_diagnostics() {
         printf '  [5] 恢复默认 (不强制锁全局，交给系统或分流插件)\n'
         local om=""
         read -r -p "选择访问外网 IP 策略 [1-5]: " om || continue
+        om="$(_sb_trim "$om")"
         case "$om" in
-          1) sb_set '.host.outbound_strategy = "ipv4_only" | .host.ipv4_only = true' && sb_apply_config ;;
-          2) sb_set '.host.outbound_strategy = "ipv6_only" | .host.ipv4_only = false' && sb_apply_config ;;
-          3) sb_set '.host.outbound_strategy = "prefer_ipv4" | .host.ipv4_only = false' && sb_apply_config ;;
-          4) sb_set '.host.outbound_strategy = "prefer_ipv6" | .host.ipv4_only = false' && sb_apply_config ;;
-          5) sb_set '.host.outbound_strategy = "default" | .host.ipv4_only = false' && sb_apply_config ;;
+          1) sb_set '.host.outbound_strategy = "ipv4_only" | .host.ipv4_only = true' && (sb_apply_config || true) ;;
+          2) sb_set '.host.outbound_strategy = "ipv6_only" | .host.ipv4_only = false' && (sb_apply_config || true) ;;
+          3) sb_set '.host.outbound_strategy = "prefer_ipv4" | .host.ipv4_only = false' && (sb_apply_config || true) ;;
+          4) sb_set '.host.outbound_strategy = "prefer_ipv6" | .host.ipv4_only = false' && (sb_apply_config || true) ;;
+          5) sb_set '.host.outbound_strategy = "default" | .host.ipv4_only = false' && (sb_apply_config || true) ;;
           *) sb_warn "无效选择" ;;
         esac
         ;;
@@ -674,7 +691,7 @@ run_main_menu() {
     printf '  已启协议   : %s\n' "$(_sb_enabled_protos_text)"
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
     printf '  %s【核心管理】%s\n' "$BOLD" "$R"
-    _sb_menu_row "1" "$CYAN" "节点订阅" "看链接与订阅 / 刷新订阅 / 选格式与托管" "$max_kw"
+    _sb_menu_row "1" "$CYAN" "节点订阅" "看链接与订阅 / 扫码 / 刷新 / 格式与托管" "$max_kw"
     _sb_menu_row "2" "$CYAN" "协议参数" "增删 5 协议 / 改端口(NAT) / UUID·SNI / 证书" "$max_kw"
     _sb_menu_row "3" "$CYAN" "内核升级" "检查并安全升级 (失败自动还原旧版)" "$max_kw"
     _sb_menu_row "4" "$CYAN" "插件管理" "开关官方插件 / 新增·管理自定义插件" "$max_kw"
@@ -705,19 +722,19 @@ run_main_menu() {
     sel="$(_sb_trim "$sel" | tr '[:upper:]' '[:lower:]')"
     case "$sel" in
       0|"") return 0 ;;
-      1) menu_nodes_and_sub ;;
-      2) menu_protocols ;;
-      3) sb_upgrade_menu ;;
-      4) sb_plugin_manager_menu ;;
-      5) menu_diagnostics ;;
-      6) menu_maintenance ;;
+      1) menu_nodes_and_sub || true ;;
+      2) menu_protocols || true ;;
+      3) sb_upgrade_menu || true ;;
+      4) sb_plugin_manager_menu || true ;;
+      5) menu_diagnostics || true ;;
+      6) menu_maintenance || true ;;
       *)
         local matched=0 entry k id nm st f
         for entry in "${plugin_entries[@]}"; do
           IFS='|' read -r k id nm st f <<< "$entry"
           if [[ "$sel" == "$k" ]]; then
             matched=1
-            sb_plugin_run_menu_by_file "$f"
+            sb_plugin_run_menu_by_file "$f" || true
             break
           fi
         done

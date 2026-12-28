@@ -46,6 +46,7 @@ plugin_patch_config() {
 | :--- | :--- | :--- |
 | `plugin_install` | 在 `[4] 插件管理` 安装本插件时 | 下载二进制、创建 `systemd` 服务、初始化数据文件 |
 | `plugin_uninstall` | 在 `[4] 插件管理` 卸载本插件时 | 停删 `systemd` 服务与插件专属数据 |
+| `plugin_enable` / `plugin_disable` | 在 `[4] 插件管理` 启用或停用本插件时 | 按需启停该插件管理的后台 `systemd` 服务 |
 | `plugin_patch_config <cfg_file>` | 核心渲染基础 `config.json` 之后、`sing-box check` 校验之前 | 用 `jq` 修改入站监听、追加出站或注入服务端分流规则 |
 | `plugin_patch_sub <work_dir>` | 核心生成 `$work_dir/nodes.json` 后、最终渲染订阅前 | 用 `jq` 改写/追加节点（`$work_dir/nodes.json`），或写出自定义 `$work_dir/clmi.yaml` 接管 Mihomo 完整输出 |
 | `plugin_menu [args...]` | 主菜单按 `PLUGIN_KEY`、`[4] 插件管理` 调用或 `sb --plugin <id>` 时 | 提供插件专属交互菜单或一行快捷命令 |
@@ -63,7 +64,7 @@ plugin_patch_config() {
 - **路径常量**：`$SBOX_ETC_DIR`、`$SBOX_PROFILE`、`$SBOX_CONFIG`、`$SBOX_DATA_DIR`、`$SBOX_BIN_DIR`、`$SBOX_SUB_PUBLIC_DIR`、`$SBOX_BAK_DIR`
 - **配置读写**：
   - `sb_get '<jq路径>' [默认值]`：安全读取 `profile.json`
-  - `sb_set '<jq修改表达式>'`：原子修改并校验 `profile.json`
+  - `sb_set [--arg 键 值 ...] '<jq修改表达式>'`：原子修改并校验 `profile.json`（推荐对用户输入使用 `--arg` 防注入）
 - **安全下载与写入**：
   - `sb_download <URL> <目标路径>`：内置 `curl -fsSL` 防 404/503 错误网页覆写
   - `sb_atomic_write <临时文件> <目标文件> [权限]`：原子替换并设置权限

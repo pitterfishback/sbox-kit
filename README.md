@@ -33,7 +33,7 @@ bash ./install.sh --offline-src /path/to/sbox-kit
 | `sb --sync` | 立即按 `profile.json` 与已启插件重新渲染配置与订阅 |
 | `sb --argo-ip <IP\|域名>` | 一行更换本机 Argo 优选地址并自动刷新订阅 |
 | `sb --update` | 一键检查并带回滚升级 `sing-box` 与已启插件内核 |
-| `sb --uninstall` | 一键彻底卸载 `sbox-kit` 及全部已装插件（含孤儿依赖清理提醒） |
+| `sb --uninstall` | 一键彻底卸载 `sbox-kit` 及全部已装插件（含系统残留包清理提醒） |
 
 ---
 
@@ -41,7 +41,7 @@ bash ./install.sh --offline-src /path/to/sbox-kit
 
 - `/opt/sbox-kit/`：纯核心代码（`bin/`、`lib/`）
 - `/usr/local/bin/`：`sing-box`、`jq`、`sb`、`sb2`（以及按需安装的 `cloudflared`、`vwarp`）
-- `/etc/sbox-kit/`（`700`）：唯一真值 `profile.json`、`config.json`、证书 `certs/`、数据 `data/`、插件 `plugins/{official,custom}/`
+- `/etc/sbox-kit/`（`700`）：统一配置文件 `profile.json`、`config.json`、证书 `certs/`、数据 `data/`、插件 `plugins/{official,custom}/`
 - `/var/lib/sbox-kit/sub/<Token>/`：按需生成的订阅目录，可直接交由 Caddy / Nginx `file_server` 静态托管
 
 ## 插件生态

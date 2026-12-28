@@ -218,19 +218,38 @@ EOF
 }
 
 sb_apply_config() {
-  local old_hash="" new_hash=""
-  [[ -f "$SBOX_CONFIG" ]] && old_hash="$(sha256sum "$SBOX_CONFIG" | awk '{print $1}')"
+  local old_hash="" new_hash="" prev_bak=""
+  if [[ -f "$SBOX_CONFIG" ]]; then
+    old_hash="$(sha256sum "$SBOX_CONFIG" | awk '{print $1}')"
+    prev_bak="$(mktemp "$SBOX_ETC_DIR/.config.prev.XXXXXX")"
+    cp -f "$SBOX_CONFIG" "$prev_bak"
+    chmod 600 "$prev_bak"
+    trap "rm -f '${prev_bak}'; trap - RETURN" RETURN
+  fi
+
   sb_render_config || return 1
   new_hash="$(sha256sum "$SBOX_CONFIG" | awk '{print $1}')"
 
   if [[ "$old_hash" != "$new_hash" ]] || ! systemctl is-active --quiet sing-box.service 2>/dev/null; then
-    systemctl restart sing-box.service
+    systemctl restart sing-box.service || true
     sleep 1
     if systemctl is-active --quiet sing-box.service 2>/dev/null; then
       sb_ok "sing-box 配置检查通过并已平滑生效"
     else
       sb_err "sing-box 启动失败！最近日志："
       journalctl -u sing-box -n 20 --no-pager >&2 || true
+      if [[ -n "$prev_bak" && -f "$prev_bak" && "$old_hash" != "$new_hash" ]]; then
+        sb_warn "正在自动回滚至上一次可用的 config.json..."
+        sb_atomic_write "$prev_bak" "$SBOX_CONFIG" 600
+        prev_bak=""
+        systemctl restart sing-box.service || true
+        sleep 1
+        if systemctl is-active --quiet sing-box.service 2>/dev/null; then
+          sb_warn "已回滚并恢复旧配置运行（请检查端口是否与其他程序冲突）。"
+        else
+          sb_err "回滚后 sing-box 仍未运行，请通过 [6] 服务维护排查日志。"
+        fi
+      fi
       return 1
     fi
   else

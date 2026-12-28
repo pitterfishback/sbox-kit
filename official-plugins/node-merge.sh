@@ -33,7 +33,7 @@ _nm_set() {
   _nm_ensure_file
   local tmp
   tmp="$(mktemp "$SBOX_DATA_DIR/.extra.XXXXXX")"
-  if "$JQ_BIN" "$1" "$EXTRA_JSON" > "$tmp" && "$JQ_BIN" empty "$tmp" 2>/dev/null; then
+  if "$JQ_BIN" "$@" "$EXTRA_JSON" > "$tmp" && "$JQ_BIN" empty "$tmp" 2>/dev/null; then
     sb_atomic_write "$tmp" "$EXTRA_JSON" 600
   else
     rm -f "$tmp"
@@ -99,10 +99,11 @@ plugin_patch_sub() {
 }
 
 _nm_set_argo_server() {
-  local nv="$1"
+  local nv
+  nv="$(_sb_trim "${1:-}")"
   sb_validate_host "$nv" || { sb_err "无效的 IP 或域名: $nv"; return 1; }
-  _nm_set ".argo_server = \"${nv}\"" || return 1
-  sb_render_subscriptions
+  _nm_set --arg s "$nv" '.argo_server = $s' || return 1
+  sb_render_subscriptions || true
   sb_ok "外部节点 Argo 优选地址已更新为: ${nv}（订阅已自动刷新）"
 }
 
@@ -157,27 +158,39 @@ plugin_menu() {
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
 
     local sel=""
-    read -r -p "请选择 [0-5]: " sel || return 0
+    read -r -p "请选择 [0-5, 回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel")"
     case "$sel" in
       1)
         local nv=""
         read -r -p "输入新的优选 IP 或域名（留空取消）: " nv || continue
-        [[ -n "$nv" ]] && _nm_set_argo_server "$nv"
+        nv="$(_sb_trim "$nv")"
+        if [[ -n "$nv" ]]; then
+          _nm_set_argo_server "$nv" || true
+        fi
         ;;
       2)
-        [[ -n "$def" && "$def" != "未设置" ]] && _nm_set_argo_server "$def" || sb_warn "未设置默认域名"
+        if [[ -n "$def" && "$def" != "未设置" ]]; then
+          _nm_set_argo_server "$def" || true
+        else
+          sb_warn "未设置默认域名"
+        fi
         ;;
-      3) _nm_test_nodes ;;
+      3)
+        _nm_test_nodes || true
+        _sb_pause
+        ;;
       4)
         local nxt="false"
         [[ "$en" != "true" ]] && nxt="true"
-        _nm_set ".enabled = ${nxt}"
-        sb_render_subscriptions
+        _nm_set --argjson v "$nxt" '.enabled = $v'
+        sb_render_subscriptions || true
         sb_ok "已切换为: $([[ "$nxt" == "true" ]] && echo '启用' || echo '隐藏')外部节点"
         ;;
       5)
         echo ""
         "$JQ_BIN" -r '.nodes[] | "  - \(.name)  [\(.type)]  \(.server):\(.port)"' "$EXTRA_JSON" 2>/dev/null || true
+        _sb_pause
         ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;

@@ -43,7 +43,13 @@ _vwarp_set() {
   _vwarp_ensure_meta
   local tmp
   tmp="$(mktemp "$SBOX_DATA_DIR/.vwarp.XXXXXX")"
-  "$JQ_BIN" "$1" "$VWARP_META" > "$tmp" && sb_atomic_write "$tmp" "$VWARP_META" 600
+  if "$JQ_BIN" "$@" "$VWARP_META" > "$tmp" && "$JQ_BIN" empty "$tmp" 2>/dev/null; then
+    sb_atomic_write "$tmp" "$VWARP_META" 600
+  else
+    rm -f "$tmp"
+    sb_err "更新 vwarp.json 失败"
+    return 1
+  fi
 }
 
 _vwarp_download_bin() {
@@ -159,8 +165,22 @@ plugin_install() {
   sb_info "提示：vwarp 仅提供本地 SOCKS5 端口，分流规则请在 ${SBOX_PLUGINS_CUSTOM}/ 放自定义分流插件。"
 }
 
+plugin_enable() {
+  if [[ -f "${SBOX_SYSTEMD_DIR}/vwarp.service" ]]; then
+    systemctl enable --now vwarp.service 2>/dev/null || true
+    sb_info "已恢复启动 vwarp.service"
+  fi
+}
+
+plugin_disable() {
+  systemctl disable --now vwarp.service 2>/dev/null || true
+  sb_info "已停止 vwarp.service"
+}
+
 plugin_uninstall() {
   local force="${1:-0}"
+  local cur_port="40000"
+  [[ -f "$VWARP_META" ]] && cur_port="$(_vwarp_get '.port' '40000')"
   systemctl disable --now vwarp.service 2>/dev/null || true
   rm -f "${SBOX_SYSTEMD_DIR}/vwarp.service" "$VWARP_META" "$SBOX_BAK_DIR/vwarp.bak"
   rm -rf "$VWARP_CACHE"
@@ -174,7 +194,7 @@ plugin_uninstall() {
     read -r -p "是否一并删除 ${VWARP_BIN} 程序文件? [Y/n]: " yn || true
     [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]] && rm -f "$VWARP_BIN" && sb_ok "已删除 vwarp"
   fi
-  sb_warn "清理提醒：请检查 ${SBOX_PLUGINS_CUSTOM}/ 中是否有指向 127.0.0.1:40000 的自定义分流插件，若有请一并禁用或删除！"
+  sb_warn "清理提醒：请检查 ${SBOX_PLUGINS_CUSTOM}/ 中是否有指向 127.0.0.1:${cur_port} 的自定义分流插件，若有请一并禁用或删除！"
 }
 
 plugin_upgrade() {
@@ -183,7 +203,7 @@ plugin_upgrade() {
   lat="$(sb_github_latest_tag 'voidr3aper-anon/Vwarp')"
   printf '  vwarp 当前: %s  |  最新: %s\n' "$cur" "${lat:-查询失败}"
   [[ -n "$lat" ]] || return 1
-  if [[ "$cur" == "$lat" ]]; then
+  if [[ "${cur#v}" == "${lat#v}" ]]; then
     sb_ok "vwarp 已是最新 (${cur})"
     return 0
   fi
@@ -223,12 +243,14 @@ plugin_menu() {
     printf '  [4] 重启 vwarp 服务 / 查看最近日志\n'
     printf '  [0] 返回\n'
     local sel=""
-    read -r -p "请选择 [0-4]: " sel || return 0
+    read -r -p "请选择 [0-4, 回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel")"
     case "$sel" in
       1)
         sb_info "正在经 127.0.0.1:${port} 探测真实出口..."
         local tr ip loc
-        tr="$(env -u http_proxy -u https_proxy -u all_proxy curl -fsSL --socks5-hostname "127.0.0.1:${port}" --connect-timeout 8 --max-time 12 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)"
+        tr="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+          curl -fsSL --socks5-hostname "127.0.0.1:${port}" --connect-timeout 8 --max-time 12 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)"
         if [[ -n "$tr" ]]; then
           ip="$(printf '%s\n' "$tr" | awk -F= '$1=="ip"{print $2}')"
           loc="$(printf '%s\n' "$tr" | awk -F= '$1=="loc"{print $2}')"
@@ -236,15 +258,16 @@ plugin_menu() {
         else
           sb_err "经 127.0.0.1:${port} 探测失败，请检查 vwarp 日志或稍候重试。"
         fi
+        _sb_pause
         ;;
       2)
         local ncc=""
         read -r -p "输入两位大写国家码 (如 JP / US / SG / DE / NL，当前 ${cc}): " ncc || continue
-        ncc="$(printf '%s' "$ncc" | tr '[:lower:]' '[:upper:]')"
+        ncc="$(_sb_trim "$ncc" | tr '[:lower:]' '[:upper:]')"
         if [[ "$ncc" =~ ^[A-Z]{2}$ ]]; then
-          _vwarp_set ".mode = \"psiphon\" | .country = \"${ncc}\""
+          _vwarp_set --arg c "$ncc" '.mode = "psiphon" | .country = $c'
           _vwarp_write_service
-          systemctl restart vwarp.service
+          systemctl restart vwarp.service || true
           sb_ok "已切换赛风出口为 ${ncc} 并重启 vwarp"
         else
           sb_err "国家码必须为两位英文字母（如 JP）"
@@ -253,17 +276,24 @@ plugin_menu() {
       3)
         local nm="warp"
         [[ "$mode" != "psiphon" ]] && nm="psiphon"
-        _vwarp_set ".mode = \"${nm}\""
+        _vwarp_set --arg m "$nm" '.mode = $m'
         _vwarp_write_service
-        systemctl restart vwarp.service
+        systemctl restart vwarp.service || true
         sb_ok "已切换为: ${nm} 模式并重启 vwarp"
         ;;
       4)
         printf '  [1] 重启 vwarp 服务   [2] 查看最近 30 行日志\n'
         local sub=""
         read -r -p "选择 [1-2]: " sub || continue
-        [[ "$sub" == "1" ]] && systemctl restart vwarp.service && sleep 1 && sb_ok "状态: $(sb_service_badge vwarp)"
-        [[ "$sub" == "2" ]] && journalctl -u vwarp -n 30 --no-pager || true
+        sub="$(_sb_trim "$sub")"
+        if [[ "$sub" == "1" ]]; then
+          systemctl restart vwarp.service || true
+          sleep 1
+          sb_ok "状态: $(sb_service_badge vwarp)"
+        elif [[ "$sub" == "2" ]]; then
+          journalctl -u vwarp -n 30 --no-pager || true
+          _sb_pause
+        fi
         ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;

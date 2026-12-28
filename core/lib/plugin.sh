@@ -4,10 +4,12 @@
 _sb_plugin_reset() {
   PLUGIN_API=""
   PLUGIN_ID=""
+  PLUGIN_REG_ID=""
   PLUGIN_NAME=""
   PLUGIN_DESC=""
   PLUGIN_KEY=""
-  unset -f plugin_install plugin_uninstall plugin_patch_config plugin_patch_sub \
+  unset -f plugin_install plugin_uninstall plugin_enable plugin_disable \
+           plugin_patch_config plugin_patch_sub \
            plugin_menu plugin_upgrade plugin_status 2>/dev/null || true
 }
 
@@ -17,7 +19,8 @@ _sb_plugin_load() {
   _sb_plugin_reset
   # shellcheck disable=SC1090
   source "$file"
-  [[ -n "$PLUGIN_ID" ]] || PLUGIN_ID="$(basename "$file" .sh)"
+  PLUGIN_REG_ID="$(basename "$file" .sh)"
+  [[ -n "$PLUGIN_ID" ]] || PLUGIN_ID="$PLUGIN_REG_ID"
   [[ -n "$PLUGIN_NAME" ]] || PLUGIN_NAME="$PLUGIN_ID"
   return 0
 }
@@ -120,14 +123,14 @@ sb_plugins_menu_entries() {
     [[ -n "$f" ]] || continue
     _sb_plugin_load "$f"
     if declare -F plugin_menu >/dev/null 2>&1; then
-      key="$(sb_plugin_effective_key "$PLUGIN_ID" "$PLUGIN_KEY")"
+      key="$(sb_plugin_effective_key "$PLUGIN_REG_ID" "$PLUGIN_KEY")"
       if [[ "$key" =~ ^[a-z]{1,2}$ && "$used_keys" != *" $key "* ]]; then
         used_keys="${used_keys}${key} "
         st=""
         if declare -F plugin_status >/dev/null 2>&1; then
           st="$(plugin_status 2>/dev/null | head -n 1 || true)"
         fi
-        printf '%s|%s|%s|%s|%s\n' "$key" "$PLUGIN_ID" "$PLUGIN_NAME" "${st:-$PLUGIN_DESC}" "$f"
+        printf '%s|%s|%s|%s|%s\n' "$key" "$PLUGIN_REG_ID" "$PLUGIN_NAME" "${st:-$PLUGIN_DESC}" "$f"
       fi
     fi
   done < <(sb_plugins_list_enabled)
@@ -144,12 +147,12 @@ sb_plugin_set_key_menu() {
   nk="$(_sb_trim "$nk" | tr '[:upper:]' '[:lower:]')"
   [[ -n "$nk" ]] || return 0
   if [[ "$nk" == "reset" ]]; then
-    sb_set ".plugins.keys = ((.plugins.keys // {}) | del(.\"${pid}\"))"
+    sb_set --arg id "$pid" '.plugins.keys = ((.plugins.keys // {}) | del(.[$id]))'
     sb_ok "已恢复 [${pid}] 默认快捷键 (${def_key:-无})"
     return 0
   fi
   if [[ "$nk" == "-" || "$nk" == "none" ]]; then
-    sb_set ".plugins.keys = ((.plugins.keys // {}) + {\"${pid}\": \"\"})"
+    sb_set --arg id "$pid" '.plugins.keys = ((.plugins.keys // {}) + {($id): ""})'
     sb_ok "已将 [${pid}] 从主菜单快捷区隐藏（插件仍保持运行）"
     return 0
   fi
@@ -167,7 +170,7 @@ sb_plugin_set_key_menu() {
       return 1
     fi
   done < <(sb_plugins_menu_entries)
-  sb_set ".plugins.keys = ((.plugins.keys // {}) + {\"${pid}\": \"${nk}\"})"
+  sb_set --arg id "$pid" --arg k "$nk" '.plugins.keys = ((.plugins.keys // {}) + {($id): $k})'
   sb_ok "已将 [${pid}] 主菜单快捷键修改为 [${nk}]（升级插件不覆盖）"
 }
 
@@ -194,10 +197,14 @@ sb_plugin_install_official() {
     sb_download "${SBOX_REPO_RAW}/official-plugins/${id}.sh" "$dst" || return 1
     chmod 700 "$dst"
   fi
-  sb_set ".plugins.enabled = ((.plugins.enabled // []) + [\"$id\"] | unique)"
+  sb_set --arg id "$id" '.plugins.enabled = ((.plugins.enabled // []) + [$id] | unique)'
   _sb_plugin_load "$dst"
   if declare -F plugin_install >/dev/null 2>&1; then
-    plugin_install
+    if ! plugin_install; then
+      _sb_plugin_reset
+      sb_warn "插件 [${id}] 初始化未完成，可在插件菜单中继续配置。"
+      return 1
+    fi
   fi
   _sb_plugin_reset
   sb_ok "已安装并启用官方插件: $id"
@@ -215,7 +222,7 @@ sb_plugin_uninstall_official() {
     _sb_plugin_reset
     rm -f "$dst"
   fi
-  sb_set ".plugins.enabled = ((.plugins.enabled // []) - [\"$id\"]) | .plugins.keys = ((.plugins.keys // {}) | del(.\"$id\"))"
+  sb_set --arg id "$id" '.plugins.enabled = ((.plugins.enabled // []) - [$id]) | .plugins.keys = ((.plugins.keys // {}) | del(.[$id]))'
   sb_ok "已卸载官方插件: $id"
   if [[ "$force" != "1" ]]; then
     sb_info "清理提醒：如该插件运行期间曾手动装过额外系统包，可按需运行 apt autoremove 清理不再需要的残留包。"
@@ -254,22 +261,38 @@ _sb_print_plugin_card() {
 sb_plugin_toggle() {
   local id="$1"
   local kind="$2"
+  local pf="" action=""
   if [[ "$kind" == "official" ]]; then
+    pf="$SBOX_PLUGINS_OFFICIAL/${id}.sh"
     if sb_plugin_is_enabled "$id" official; then
-      sb_set ".plugins.enabled = ((.plugins.enabled // []) - [\"$id\"])"
+      sb_set --arg id "$id" '.plugins.enabled = ((.plugins.enabled // []) - [$id])'
+      action="disable"
       sb_ok "已禁用官方插件: $id"
     else
-      sb_set ".plugins.enabled = ((.plugins.enabled // []) + [\"$id\"] | unique)"
+      sb_set --arg id "$id" '.plugins.enabled = ((.plugins.enabled // []) + [$id] | unique)'
+      action="enable"
       sb_ok "已启用官方插件: $id"
     fi
   else
+    pf="$SBOX_PLUGINS_CUSTOM/${id}.sh"
     if sb_plugin_is_enabled "$id" custom; then
-      sb_set ".plugins.disabled = ((.plugins.disabled // []) + [\"$id\"] | unique)"
+      sb_set --arg id "$id" '.plugins.disabled = ((.plugins.disabled // []) + [$id] | unique)'
+      action="disable"
       sb_ok "已禁用自定义插件: $id"
     else
-      sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"$id\"])"
+      sb_set --arg id "$id" '.plugins.disabled = ((.plugins.disabled // []) - [$id])'
+      action="enable"
       sb_ok "已启用自定义插件: $id"
     fi
+  fi
+  if [[ -f "$pf" ]]; then
+    _sb_plugin_load "$pf"
+    if [[ "$action" == "disable" ]] && declare -F plugin_disable >/dev/null 2>&1; then
+      plugin_disable || true
+    elif [[ "$action" == "enable" ]] && declare -F plugin_enable >/dev/null 2>&1; then
+      plugin_enable || true
+    fi
+    _sb_plugin_reset
   fi
 }
 
@@ -302,52 +325,60 @@ sb_plugin_add_custom_menu() {
   mode="$(_sb_trim "$mode")"
   case "$mode" in
     1)
-      local url="" pname="" tmpf=""
+      local url="" pname="" custom_nm="" tmpf=""
       read -r -p "请输入插件 .sh 的完整下载链接 (https://...): " url || return 0
+      url="$(_sb_trim "$url")"
       [[ "$url" =~ ^https?:// ]] || { sb_err "链接必须以 http:// 或 https:// 开头"; return 1; }
       pname="$(basename "${url%%\?*}" .sh)"
       read -r -p "保存的插件英文名 (回车默认 ${pname}): " custom_nm || return 0
+      custom_nm="$(_sb_trim "$custom_nm")"
       [[ -n "$custom_nm" ]] && pname="$custom_nm"
-      [[ "$pname" =~ ^[A-Za-z0-9._-]+$ ]] || { sb_err "插件名仅允许字母、数字、点、横杠和下划线"; return 1; }
+      [[ "$pname" =~ ^[A-Za-z0-9_-]+$ ]] || { sb_err "插件名仅允许字母、数字、横杠和下划线"; return 1; }
       tmpf="$(mktemp /tmp/.sbox-pl-dl.XXXXXX)"
       if sb_download "$url" "$tmpf" && _sb_validate_plugin_file "$tmpf"; then
         sb_atomic_write "$tmpf" "$SBOX_PLUGINS_CUSTOM/${pname}.sh" 700
-        sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${pname}\"])"
+        sb_set --arg id "$pname" '.plugins.disabled = ((.plugins.disabled // []) - [$id])'
         sb_ok "已安装自定义插件: ${SBOX_PLUGINS_CUSTOM}/${pname}.sh"
-        sb_sync_all
+        sb_sync_all || true
       else
         rm -f "$tmpf"
       fi
       ;;
     2)
-      local src="" pname="" tmpf=""
+      local src="" pname="" custom_nm="" tmpf=""
       read -r -p "请输入本机插件脚本路径 (如 /tmp/my-route.sh): " src || return 0
+      src="$(_sb_trim "$src")"
       [[ -f "$src" ]] || { sb_err "文件不存在: $src"; return 1; }
       pname="$(basename "$src" .sh)"
       read -r -p "保存的插件英文名 (回车默认 ${pname}): " custom_nm || return 0
+      custom_nm="$(_sb_trim "$custom_nm")"
       [[ -n "$custom_nm" ]] && pname="$custom_nm"
-      [[ "$pname" =~ ^[A-Za-z0-9._-]+$ ]] || { sb_err "插件名格式无效"; return 1; }
+      [[ "$pname" =~ ^[A-Za-z0-9_-]+$ ]] || { sb_err "插件名仅允许字母、数字、横杠和下划线"; return 1; }
       tmpf="$(mktemp /tmp/.sbox-pl-cp.XXXXXX)"
       cp -f "$src" "$tmpf"
       if _sb_validate_plugin_file "$tmpf"; then
         sb_atomic_write "$tmpf" "$SBOX_PLUGINS_CUSTOM/${pname}.sh" 700
-        sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${pname}\"])"
+        sb_set --arg id "$pname" '.plugins.disabled = ((.plugins.disabled // []) - [$id])'
         sb_ok "已导入自定义插件: ${SBOX_PLUGINS_CUSTOM}/${pname}.sh"
-        sb_sync_all
+        sb_sync_all || true
       else
         rm -f "$tmpf"
       fi
       ;;
     3)
-      local pname="" title="" tkind="" pkey="" dst=""
+      local pname="" title="" esc_title="" tkind="" pkey="" dst=""
       read -r -p "新插件英文标识 (如 route-openai / sub-myrules / tool-exit): " pname || return 0
+      pname="$(_sb_trim "$pname")"
       [[ "$pname" =~ ^[A-Za-z0-9_-]+$ ]] || { sb_err "仅允许字母、数字、横杠和下划线"; return 1; }
       dst="$SBOX_PLUGINS_CUSTOM/${pname}.sh"
       [[ ! -f "$dst" ]] || { sb_err "插件已存在: $dst"; return 1; }
       read -r -p "插件中文名称 (回车默认 ${pname}): " title || return 0
+      title="$(_sb_trim "$title")"
       title="${title:-$pname}"
+      esc_title="${title//\'/\'\\\'\'}"
       printf '  模板类型: [1] 服务端分流插件  [2] 客户端订阅插件  [3] 主菜单工具插件\n'
       read -r -p "选择模板 [1-3，默认 1]: " tkind || return 0
+      tkind="$(_sb_trim "$tkind")"
       tkind="${tkind:-1}"
       if [[ "$tkind" == "3" ]]; then
         read -r -p "主菜单 1~2 位字母快捷键 (如 w / sp，留空仅在插件管理中进入): " pkey || return 0
@@ -360,7 +391,7 @@ sb_plugin_add_custom_menu() {
 #!/usr/bin/env bash
 PLUGIN_API="1"
 PLUGIN_ID="${pname}"
-PLUGIN_NAME="${title}"
+PLUGIN_NAME='${esc_title}'
 PLUGIN_DESC="自定义服务端分流规则"
 PLUGIN_KEY=""
 
@@ -379,7 +410,7 @@ EOF
 #!/usr/bin/env bash
 PLUGIN_API="1"
 PLUGIN_ID="${pname}"
-PLUGIN_NAME="${title}"
+PLUGIN_NAME='${esc_title}'
 PLUGIN_DESC="自定义订阅节点或规则"
 PLUGIN_KEY=""
 
@@ -395,7 +426,7 @@ EOF
 #!/usr/bin/env bash
 PLUGIN_API="1"
 PLUGIN_ID="${pname}"
-PLUGIN_NAME="${title}"
+PLUGIN_NAME='${esc_title}'
 PLUGIN_DESC="自定义快捷工具插件"
 PLUGIN_KEY="${pkey}"
 
@@ -404,7 +435,7 @@ plugin_status() {
 }
 
 plugin_menu() {
-  sb_info "欢迎使用自定义工具插件: ${title}"
+  sb_info "欢迎使用自定义工具插件: \${PLUGIN_NAME}"
   # 在此处调用你的自定义脚本或交互逻辑
 }
 EOF
@@ -418,7 +449,7 @@ EOF
         if [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]]; then
           "$ed" "$dst" || true
           if _sb_validate_plugin_file "$dst"; then
-            sb_sync_all
+            sb_sync_all || true
           else
             sb_warn "语法校验未通过，请修复后再运行 sb --sync"
           fi
@@ -426,7 +457,7 @@ EOF
       fi
       ;;
     4)
-      local pname="" title="" pkey="" cmd_str="" dst=""
+      local pname="" title="" esc_title="" pkey="" cmd_str="" dst=""
       read -r -p "插件英文标识 (如 tool-speedtest): " pname || return 0
       pname="$(_sb_trim "$pname")"
       [[ "$pname" =~ ^[A-Za-z0-9_-]+$ ]] || { sb_err "仅允许字母、数字、横杠和下划线"; return 1; }
@@ -435,6 +466,7 @@ EOF
       read -r -p "插件中文名称 (如 网络测速): " title || return 0
       title="$(_sb_trim "$title")"
       title="${title:-$pname}"
+      esc_title="${title//\'/\'\\\'\'}"
       read -r -p "主菜单 1~2 位字母快捷键 (如 sp，直接回车则只在插件管理内运行): " pkey || return 0
       pkey="$(_sb_trim "$pkey" | tr '[:upper:]' '[:lower:]')"
       [[ -z "$pkey" || "$pkey" =~ ^[a-z]{1,2}$ ]] || { sb_warn "快捷键需为 1~2 位字母，已留空"; pkey=""; }
@@ -442,14 +474,14 @@ EOF
       cmd_str="$(_sb_trim "$cmd_str")"
       [[ -n "$cmd_str" ]] || { sb_err "命令不能为空"; return 1; }
 
-      # 使用单引号安全写入执行命令，避免生成期变量提前展开
+      # 使用单引号安全写入执行命令与标题，避免生成期变量提前展开或注入
       local escaped_cmd
       escaped_cmd="${cmd_str//\'/\'\\\'\'}"
       cat > "$dst" <<EOF
 #!/usr/bin/env bash
 PLUGIN_API="1"
 PLUGIN_ID="${pname}"
-PLUGIN_NAME="${title}"
+PLUGIN_NAME='${esc_title}'
 PLUGIN_DESC="外部命令 / 第三方工具封装插件"
 PLUGIN_KEY="${pkey}"
 
@@ -460,7 +492,7 @@ plugin_status() {
 plugin_menu() {
   local run_cmd='${escaped_cmd}'
   echo ""
-  sb_info "即将运行外部工具 [${title}]："
+  sb_info "即将运行外部工具 [\${PLUGIN_NAME}]："
   printf '  %s%s%s\n' "\$DIM" "\$run_cmd" "\$R"
   local yn=""
   read -r -p "确认开始运行? [Y/n]: " yn || return 0
@@ -525,14 +557,14 @@ sb_plugin_manager_menu() {
       local cidx=1
       for f in "${custom_files[@]}"; do
         _sb_plugin_load "$f"
-        if sb_plugin_is_enabled "$PLUGIN_ID" custom; then
+        if sb_plugin_is_enabled "$PLUGIN_REG_ID" custom; then
           st="${GREEN}已启用${R}"
         else
           st="${YELLOW}已禁用${R}"
         fi
         dw="$(_sb_display_width "$PLUGIN_NAME")"
         sp=$((20 - dw)); [[ "$sp" -lt 2 ]] && sp=2
-        printf '    [c%d] %-20s %s%*s%s\n' "$cidx" "$PLUGIN_ID" "$PLUGIN_NAME" "$sp" "" "$st"
+        printf '    [c%d] %-20s %s%*s%s\n' "$cidx" "$PLUGIN_REG_ID" "$PLUGIN_NAME" "$sp" "" "$st"
         cidx=$((cidx + 1))
       done
       _sb_plugin_reset
@@ -547,14 +579,19 @@ sb_plugin_manager_menu() {
     [[ "$sel" == "0" || -z "$sel" ]] && return 0
 
     if [[ "$sel" == "add" || "$sel" == "new" || "$sel" == "n" ]]; then
-      sb_plugin_add_custom_menu
+      sb_plugin_add_custom_menu || true
     elif [[ "$sel" =~ ^[1-9]$ && "$sel" -le "${#official_catalog[@]}" ]]; then
       item="${official_catalog[$((sel - 1))]}"
       pid="${item%%:*}"
       if [[ ! -f "$SBOX_PLUGINS_OFFICIAL/${pid}.sh" ]]; then
         _sb_print_plugin_card "$pid" "${item#*:}" "官方插件" "${DIM}未安装${R}" "$(_sb_official_detail "$pid")" "安装后可在主菜单一键直达"
+        local yn=""
         read -r -p "确认安装官方插件 [${pid}]? [Y/n]: " yn || continue
-        [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]] && sb_plugin_install_official "$pid" && sb_sync_all
+        if [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]]; then
+          if sb_plugin_install_official "$pid"; then
+            sb_sync_all || true
+          fi
+        fi
       else
         local pf="$SBOX_PLUGINS_OFFICIAL/${pid}.sh"
         _sb_plugin_load "$pf"
@@ -570,10 +607,17 @@ sb_plugin_manager_menu() {
         read -r -p "请选择 [0-4, 回车返回]: " act || continue
         act="$(_sb_trim "$act")"
         case "$act" in
-          1) sb_plugin_run_menu_by_file "$pf" ;;
-          2) sb_plugin_toggle "$pid" official && sb_sync_all ;;
-          3) sb_plugin_set_key_menu "$pid" "$def_k" ;;
-          4) read -r -p "确认一键卸载 [${pid}]? [y/N]: " yn && [[ "$yn" =~ ^[Yy]$ ]] && sb_plugin_uninstall_official "$pid" && sb_sync_all ;;
+          1) sb_plugin_run_menu_by_file "$pf" || true ;;
+          2) sb_plugin_toggle "$pid" official && (sb_sync_all || true) ;;
+          3) sb_plugin_set_key_menu "$pid" "$def_k" || true ;;
+          4)
+            local yn=""
+            read -r -p "确认一键卸载 [${pid}]? [y/N]: " yn || continue
+            if [[ "$yn" =~ ^[Yy]$ ]]; then
+              sb_plugin_uninstall_official "$pid" || true
+              sb_sync_all || true
+            fi
+            ;;
         esac
       fi
     elif [[ "$sel" =~ ^c([0-9]+)$ ]]; then
@@ -581,7 +625,7 @@ sb_plugin_manager_menu() {
       if [[ "$ci" -ge 1 && "$ci" -le "${#custom_files[@]}" ]]; then
         f="${custom_files[$((ci - 1))]}"
         _sb_plugin_load "$f"
-        local cid="$PLUGIN_ID" cnm="$PLUGIN_NAME" cdesc="$PLUGIN_DESC" def_k="$PLUGIN_KEY" has_menu=0
+        local cid="$PLUGIN_REG_ID" cnm="$PLUGIN_NAME" cdesc="$PLUGIN_DESC" def_k="$PLUGIN_KEY" has_menu=0
         declare -F plugin_menu >/dev/null 2>&1 && has_menu=1
         _sb_plugin_reset
         local eff_k st_b key_desc
@@ -593,69 +637,52 @@ sb_plugin_manager_menu() {
           key_desc="后台自动生效插件（无需主菜单快捷键）"
         fi
         _sb_print_plugin_card "$cid" "$cnm" "自定义插件" "$st_b" "$cdesc" "$key_desc" "$f"
+        local op="" act=""
         if [[ "$has_menu" -eq 1 ]]; then
           printf '  [1] 打开菜单  [2] 启用/禁用  [3] 自定义快捷键  [4] 编辑源码  [5] 一键卸载  [0] 返回\n'
-          local act=""
           read -r -p "请选择 [0-5, 回车返回]: " act || continue
           act="$(_sb_trim "$act")"
           case "$act" in
-            1) sb_plugin_run_menu_by_file "$f" ;;
-            2) sb_plugin_toggle "$cid" custom && sb_sync_all ;;
-            3) sb_plugin_set_key_menu "$cid" "$def_k" ;;
-            4)
-              local ed="${EDITOR:-$(command -v nano 2>/dev/null || command -v vi 2>/dev/null || true)}"
-              if [[ -n "$ed" ]]; then
-                "$ed" "$f" || true
-                _sb_validate_plugin_file "$f" && sb_sync_all
-              else
-                sb_warn "未找到 nano/vi 编辑器，文件位于: $f"
-              fi
-              ;;
-            5)
-              read -r -p "确认一键卸载并删除自定义插件 [${cid}]? [y/N]: " yn || continue
-              if [[ "$yn" =~ ^[Yy]$ ]]; then
-                _sb_plugin_load "$f"
-                declare -F plugin_uninstall >/dev/null 2>&1 && plugin_uninstall || true
-                _sb_plugin_reset
-                rm -f "$f"
-                sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${cid}\"]) | .plugins.keys = ((.plugins.keys // {}) | del(.\"${cid}\"))"
-                sb_ok "已卸载并删除自定义插件: ${cid}"
-                sb_info "清理提醒：若该插件（如第三方测速脚本）曾自行安装过额外系统包，可按需运行 apt autoremove 清理不再需要的残留包。"
-                sb_sync_all
-              fi
-              ;;
+            1) op="menu" ;; 2) op="toggle" ;; 3) op="key" ;; 4) op="edit" ;; 5) op="uninstall" ;;
           esac
         else
           printf '  [1] 启用/禁用  [2] 编辑源码  [3] 一键卸载  [0] 返回\n'
-          local act=""
           read -r -p "请选择 [0-3, 回车返回]: " act || continue
           act="$(_sb_trim "$act")"
           case "$act" in
-            1) sb_plugin_toggle "$cid" custom && sb_sync_all ;;
-            2)
-              local ed="${EDITOR:-$(command -v nano 2>/dev/null || command -v vi 2>/dev/null || true)}"
-              if [[ -n "$ed" ]]; then
-                "$ed" "$f" || true
-                _sb_validate_plugin_file "$f" && sb_sync_all
-              else
-                sb_warn "未找到 nano/vi 编辑器，文件位于: $f"
-              fi
-              ;;
-            3)
-              read -r -p "确认一键卸载并删除自定义插件 [${cid}]? [y/N]: " yn || continue
-              if [[ "$yn" =~ ^[Yy]$ ]]; then
-                _sb_plugin_load "$f"
-                declare -F plugin_uninstall >/dev/null 2>&1 && plugin_uninstall || true
-                _sb_plugin_reset
-                rm -f "$f"
-                sb_set ".plugins.disabled = ((.plugins.disabled // []) - [\"${cid}\"]) | .plugins.keys = ((.plugins.keys // {}) | del(.\"${cid}\"))"
-                sb_ok "已卸载并删除自定义插件: ${cid}"
-                sb_info "清理提醒：若该插件（如第三方测速脚本）曾自行安装过额外系统包，可按需运行 apt autoremove 清理不再需要的残留包。"
-                sb_sync_all
-              fi
-              ;;
+            1) op="toggle" ;; 2) op="edit" ;; 3) op="uninstall" ;;
           esac
         fi
+        case "$op" in
+          menu) sb_plugin_run_menu_by_file "$f" || true ;;
+          toggle) sb_plugin_toggle "$cid" custom && (sb_sync_all || true) ;;
+          key) sb_plugin_set_key_menu "$cid" "$def_k" || true ;;
+          edit)
+            local ed="${EDITOR:-$(command -v nano 2>/dev/null || command -v vi 2>/dev/null || true)}"
+            if [[ -n "$ed" ]]; then
+              "$ed" "$f" || true
+              if _sb_validate_plugin_file "$f"; then
+                sb_sync_all || true
+              fi
+            else
+              sb_warn "未找到 nano/vi 编辑器，文件位于: $f"
+            fi
+            ;;
+          uninstall)
+            local yn=""
+            read -r -p "确认一键卸载并删除自定义插件 [${cid}]? [y/N]: " yn || continue
+            if [[ "$yn" =~ ^[Yy]$ ]]; then
+              _sb_plugin_load "$f"
+              declare -F plugin_uninstall >/dev/null 2>&1 && (plugin_uninstall || true)
+              _sb_plugin_reset
+              rm -f "$f"
+              sb_set --arg id "$cid" '.plugins.disabled = ((.plugins.disabled // []) - [$id]) | .plugins.keys = ((.plugins.keys // {}) | del(.[$id]))'
+              sb_ok "已卸载并删除自定义插件: ${cid}"
+              sb_info "清理提醒：若该插件（如第三方测速脚本）曾自行安装过额外系统包，可按需运行 apt autoremove 清理不再需要的残留包。"
+              sb_sync_all || true
+            fi
+            ;;
+        esac
       fi
     else
       sb_warn "无效输入: $sel"

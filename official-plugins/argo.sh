@@ -107,10 +107,17 @@ plugin_install() {
   if [[ ! -f "$ARGO_META" ]]; then
     local d="" tok="" pref=""
     read -r -p "请输入 Cloudflare Argo 固定隧道域名（如 argo.example.com，留空稍后配置）: " d || true
+    d="$(_sb_trim "$d")"
     if [[ -n "$d" ]] && sb_validate_host "$d"; then
       read -r -p "请输入 Cloudflare Tunnel Token: " tok || true
+      tok="$(_sb_trim "$tok")"
       read -r -p "可选优选 IP / 域名（回车默认直接用 ${d}）: " pref || true
+      pref="$(_sb_trim "$pref")"
       pref="${pref:-$d}"
+      if ! sb_validate_host "$pref"; then
+        sb_warn "优选地址格式无效，已回退使用默认隧道域名 ${d}"
+        pref="$d"
+      fi
       if [[ -n "$tok" ]]; then
         local tenv
         tenv="$(mktemp "$SBOX_DATA_DIR/.argo-env.XXXXXX")"
@@ -121,7 +128,24 @@ plugin_install() {
         systemctl restart argo.service || true
         sb_set '.protocols.vmess.enabled = true'
       fi
+    elif [[ -n "$d" ]]; then
+      sb_warn "隧道域名格式无效，稍后可在 [a] Argo 优选菜单中配置。"
     fi
+  fi
+}
+
+plugin_enable() {
+  if [[ -f "${SBOX_SYSTEMD_DIR}/argo.service" ]]; then
+    systemctl enable --now argo.service 2>/dev/null || true
+    sb_info "已恢复启动 argo.service"
+  fi
+}
+
+plugin_disable() {
+  systemctl disable --now argo.service 2>/dev/null || true
+  sb_info "已停止 argo.service"
+  if [[ "$(sb_get '.protocols.vmess.enabled' 'false')" == "true" ]]; then
+    sb_warn "提示：Argo 已停用，但 VMess 协议仍处于开启状态（将退回基础监听模式）；如不需要可在 [2] 协议参数中关闭 VMess。"
   fi
 }
 
@@ -256,16 +280,18 @@ plugin_menu() {
     printf '  [4] 重启 argo 服务 / 查看最近日志\n'
     printf '  [0] 返回\n'
     local sel=""
-    read -r -p "请选择 [0-4]: " sel || return 0
+    read -r -p "请选择 [0-4, 回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel")"
     case "$sel" in
       1)
         [[ -n "$d" ]] || { sb_warn "请先选择 [3] 配置隧道域名与 Token"; continue; }
         local nv=""
         read -r -p "输入新的优选 IP 或域名（留空取消）: " nv || continue
+        nv="$(_sb_trim "$nv")"
         if [[ -n "$nv" ]]; then
           if sb_validate_host "$nv"; then
             _argo_set_meta "$d" "$nv"
-            sb_render_subscriptions
+            sb_render_subscriptions || true
             sb_ok "已更新优选地址为 ${nv} 并刷新订阅"
           else
             sb_err "格式无效"
@@ -275,14 +301,16 @@ plugin_menu() {
       2)
         [[ -n "$d" ]] || continue
         _argo_set_meta "$d" "$d"
-        sb_render_subscriptions
+        sb_render_subscriptions || true
         sb_ok "已恢复默认域名 ${d} 并刷新订阅"
         ;;
       3)
-        local nd="" ntok=""
+        local nd="" ntok="" new_pref=""
         read -r -p "输入 Argo 隧道域名（如 argo.example.com）: " nd || continue
+        nd="$(_sb_trim "$nd")"
         sb_validate_host "$nd" || { sb_err "域名无效"; continue; }
         read -r -p "输入 Cloudflare Tunnel Token（留空保持原 Token）: " ntok || continue
+        ntok="$(_sb_trim "$ntok")"
         if [[ -n "$ntok" ]]; then
           local tenv
           tenv="$(mktemp "$SBOX_DATA_DIR/.argo-env.XXXXXX")"
@@ -290,18 +318,30 @@ plugin_menu() {
           sb_atomic_write "$tenv" "$ARGO_ENV" 600
         fi
         [[ -x "$ARGO_BIN" ]] || _argo_download_bin || continue
-        _argo_set_meta "$nd" "${pref:-$nd}"
+        if [[ -z "$pref" || "$pref" == "$d" ]]; then
+          new_pref="$nd"
+        else
+          new_pref="$pref"
+        fi
+        _argo_set_meta "$nd" "$new_pref"
         _argo_write_service
         systemctl restart argo.service || true
         sb_set '.protocols.vmess.enabled = true'
-        sb_sync_all
+        sb_sync_all || true
         ;;
       4)
         printf '  [1] 重启 argo 服务   [2] 查看最近 30 行日志\n'
         local sub=""
         read -r -p "选择 [1-2]: " sub || continue
-        [[ "$sub" == "1" ]] && systemctl restart argo.service && sleep 1 && sb_ok "状态: $(sb_service_badge argo)"
-        [[ "$sub" == "2" ]] && journalctl -u argo -n 30 --no-pager || true
+        sub="$(_sb_trim "$sub")"
+        if [[ "$sub" == "1" ]]; then
+          systemctl restart argo.service || true
+          sleep 1
+          sb_ok "状态: $(sb_service_badge argo)"
+        elif [[ "$sub" == "2" ]]; then
+          journalctl -u argo -n 30 --no-pager || true
+          _sb_pause
+        fi
         ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;

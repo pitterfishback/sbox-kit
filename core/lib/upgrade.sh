@@ -60,50 +60,66 @@ sb_install_singbox_version() {
 }
 
 sb_upgrade_menu() {
-  echo ""
-  printf '%s========================================================%s\n' "$CYAN" "$R"
-  printf '               ⬆️  内核与插件安全升级\n'
-  printf '%s========================================================%s\n' "$CYAN" "$R"
+  while true; do
+    echo ""
+    printf '%s========================================================%s\n' "$CYAN" "$R"
+    printf '               ⬆️  内核与插件安全升级\n'
+    printf '%s========================================================%s\n' "$CYAN" "$R"
 
-  local cur_ver lat_tag lat_ver
-  cur_ver="$(sb_singbox_current_ver)"
-  sb_info "正在查询 GitHub 官方最新版本..."
-  lat_tag="$(sb_github_latest_tag 'SagerNet/sing-box')"
-  lat_ver="${lat_tag#v}"
+    local cur_ver lat_tag lat_ver
+    cur_ver="$(sb_singbox_current_ver)"
+    sb_info "正在查询 GitHub 官方最新版本..."
+    lat_tag="$(sb_github_latest_tag 'SagerNet/sing-box')"
+    lat_ver="${lat_tag#v}"
 
-  printf '  sing-box 当前版本 : %s\n' "$cur_ver"
-  printf '  sing-box 最新正式 : %s\n' "${lat_ver:-查询失败}"
-  printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-  printf '  [1] 升级/重装 sing-box 最新正式版 (%s)\n' "${lat_ver:-?}"
-  printf '  [2] 指定版本号升级或降级 sing-box\n'
-  printf '  [3] 检查并升级所有已启插件内核 (cloudflared / vwarp 等)\n'
-  printf '  [4] 全部一起检查升级\n'
-  printf '  [0] 返回\n'
-  printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
+    printf '  sing-box 当前版本 : %s\n' "$cur_ver"
+    printf '  sing-box 最新正式 : %s\n' "${lat_ver:-查询失败}"
+    printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
+    printf '  [1] 升级/重装 sing-box 最新正式版 (%s)\n' "${lat_ver:-?}"
+    printf '  [2] 指定版本号升级或降级 sing-box\n'
+    printf '  [3] 检查并升级所有已启插件内核 (cloudflared / vwarp 等)\n'
+    printf '  [4] 全部一起检查升级\n'
+    printf '  [0] 返回\n'
+    printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
 
-  local sel=""
-  read -r -p "请选择 [0-4]: " sel || return 0
-  case "$sel" in
-    1)
-      [[ -n "$lat_ver" ]] && sb_install_singbox_version "$lat_ver" || sb_err "未获取到最新版本号"
-      ;;
-    2)
-      local target=""
-      read -r -p "请输入目标版本号（如 1.14.11，留空取消）: " target || return 0
-      [[ -n "$target" ]] && sb_install_singbox_version "$target"
-      ;;
-    3)
-      sb_plugins_run_upgrades
-      ;;
-    4)
-      if [[ -n "$lat_ver" && "$cur_ver" != "$lat_ver" ]]; then
-        sb_install_singbox_version "$lat_ver" || true
-      else
-        sb_ok "sing-box 已是最新 (${cur_ver})"
-      fi
-      sb_plugins_run_upgrades
-      ;;
-    0|"") return 0 ;;
-    *) sb_warn "无效输入" ;;
-  esac
+    local sel=""
+    read -r -p "请选择 [0-4, 回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel")"
+    case "$sel" in
+      1)
+        if [[ -n "$lat_ver" ]]; then
+          sb_install_singbox_version "$lat_ver" || true
+        else
+          sb_err "未获取到最新版本号，请检查网络后重试。"
+        fi
+        _sb_pause
+        ;;
+      2)
+        local target=""
+        read -r -p "请输入目标版本号（如 1.14.11，留空取消）: " target || continue
+        target="$(_sb_trim "$target")"
+        if [[ -n "$target" ]]; then
+          sb_install_singbox_version "$target" || true
+          _sb_pause
+        fi
+        ;;
+      3)
+        sb_plugins_run_upgrades || true
+        _sb_pause
+        ;;
+      4)
+        if [[ -n "$lat_ver" && "$cur_ver" != "$lat_ver" ]]; then
+          sb_install_singbox_version "$lat_ver" || true
+        elif [[ -n "$lat_ver" ]]; then
+          sb_ok "sing-box 已是最新 (${cur_ver})"
+        else
+          sb_warn "未获取到 sing-box 最新版本号，跳过内核检查"
+        fi
+        sb_plugins_run_upgrades || true
+        _sb_pause
+        ;;
+      0|"") return 0 ;;
+      *) sb_warn "无效输入" ;;
+    esac
+  done
 }

@@ -37,6 +37,31 @@ sb_ok()   { printf '%s✓%s %s\n' "$GREEN" "$R" "$*"; }
 sb_warn() { printf '%s!%s %s\n' "$YELLOW" "$R" "$*" >&2; }
 sb_err()  { printf '%s✗%s %s\n' "$RED" "$R" "$*" >&2; }
 
+# 纯 Bash 精确计算 UTF-8 中英文混排终端显示列宽
+_sb_display_width() {
+  local s="$1" chars bytes
+  chars=${#s}
+  bytes="$(LC_ALL=C printf '%s' "$s" | wc -c)"
+  echo $(( chars + (bytes - chars) / 2 ))
+}
+
+_sb_trim() {
+  local s="${1:-}"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+_sb_pause() {
+  [[ -t 0 ]] || return 0
+  read -r -p "${DIM}按回车继续...${R}" _ || true
+}
+
+sb_valid_port() {
+  local p="${1:-}"
+  [[ "$p" =~ ^[0-9]+$ && "$p" -ge 1 && "$p" -le 65535 ]]
+}
+
 sb_require_root() {
   if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
     sb_err "请使用 root 权限运行本工具。"
@@ -79,11 +104,11 @@ sb_get() {
 }
 
 sb_set() {
-  local filter="$1"
   [[ -f "$SBOX_PROFILE" ]] || { sb_err "未找到 $SBOX_PROFILE"; return 1; }
+  [[ $# -ge 1 ]] || { sb_err "sb_set 缺少 jq 表达式"; return 1; }
   local tmp
   tmp="$(mktemp "$SBOX_ETC_DIR/.profile.XXXXXX")"
-  if "$JQ_BIN" "$filter" "$SBOX_PROFILE" > "$tmp" && "$JQ_BIN" empty "$tmp" 2>/dev/null; then
+  if "$JQ_BIN" "$@" "$SBOX_PROFILE" > "$tmp" && "$JQ_BIN" empty "$tmp" 2>/dev/null; then
     sb_atomic_write "$tmp" "$SBOX_PROFILE" 600
   else
     rm -f "$tmp"
@@ -175,19 +200,25 @@ sb_validate_host() {
 }
 
 sb_detect_ip4() {
-  local ip=""
+  local ip="" pub=""
   ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)"
   if [[ -z "$ip" || "$ip" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; then
-    ip="$(curl -4fsSL --connect-timeout 5 --max-time 8 https://api.ipify.org 2>/dev/null || curl -4fsSL --connect-timeout 5 --max-time 8 https://ifconfig.me/ip 2>/dev/null || echo "$ip")"
+    pub="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+      curl -4fsSL --connect-timeout 5 --max-time 8 https://api.ipify.org 2>/dev/null \
+      || env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+      curl -4fsSL --connect-timeout 5 --max-time 8 https://ifconfig.me/ip 2>/dev/null || true)"
+    ip="$pub"
   fi
   printf '%s' "${ip//[$'\r\n ']}"
 }
 
 sb_detect_ip6() {
-  local ip=""
+  local ip="" pub=""
   ip="$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)"
   if [[ -z "$ip" || "$ip" =~ ^(fe80:|fc|fd) ]]; then
-    ip="$(curl -6fsSL --connect-timeout 5 --max-time 8 https://api6.ipify.org 2>/dev/null || true)"
+    pub="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+      curl -6fsSL --connect-timeout 5 --max-time 8 https://api6.ipify.org 2>/dev/null || true)"
+    ip="$pub"
   fi
   printf '%s' "${ip//[$'\r\n ']}"
 }
@@ -207,9 +238,14 @@ sb_rand_hex() {
 }
 
 sb_rand_port() {
+  local exclude=" $* "
   local p try=0
-  while [[ $try -lt 30 ]]; do
+  while [[ $try -lt 60 ]]; do
     p=$(( (RANDOM % 40000) + 15000 ))
+    if [[ "$exclude" == *" $p "* ]]; then
+      try=$((try + 1))
+      continue
+    fi
     if ! ss -tuln 2>/dev/null | grep -qE "[:.]${p}[[:space:]]"; then
       echo "$p"
       return 0
@@ -348,8 +384,9 @@ sb_total_mem_mb() {
 sb_check_google_region() {
   local fam="$1" # -4 or -6
   local label="$2"
-  local ip_var trace loc g204 term_geo
-  ip_var="$(curl "$fam" -fsSL --connect-timeout 5 --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)"
+  local ip_var loc g204 term_geo
+  ip_var="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+    curl "$fam" -fsSL --connect-timeout 5 --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)"
   if [[ -z "$ip_var" ]]; then
     printf '  %-6s : %s无可用公网连通性%s\n' "$label" "$DIM" "$R"
     return 0
@@ -357,10 +394,12 @@ sb_check_google_region() {
   local cur_ip
   cur_ip="$(printf '%s\n' "$ip_var" | awk -F= '$1=="ip"{print $2}')"
   loc="$(printf '%s\n' "$ip_var" | awk -F= '$1=="loc"{print $2}')"
-  g204="$(curl "$fam" -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 8 https://www.google.com/generate_204 2>/dev/null || echo 000)"
-  term_geo="$(curl "$fam" -sIL --connect-timeout 5 --max-time 8 https://www.google.com 2>/dev/null | grep -iE '^location:|hkredirect' | head -n 1 || true)"
+  g204="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+    curl "$fam" -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 8 https://www.google.com/generate_204 2>/dev/null || echo 000)"
+  term_geo="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+    curl "$fam" -sIL --connect-timeout 5 --max-time 8 https://www.google.com 2>/dev/null | grep -iE '^location:|hkredirect' | head -n 1 || true)"
   local verdict="${GREEN}正常 (CF=${loc:-?}, Google=${g204})${R}"
-  if echo "$term_geo" | grep -qiE 'google\.com\.hk|cn|hkredirect'; then
+  if echo "$term_geo" | grep -qiE 'google\.com\.hk|google\.cn|hkredirect'; then
     verdict="${YELLOW}疑似送中/跳转 HK (CF=${loc:-?}, Google=${g204})${R}"
   elif [[ "$g204" != "204" ]]; then
     verdict="${RED}异常 (CF=${loc:-?}, Google=${g204})${R}"
