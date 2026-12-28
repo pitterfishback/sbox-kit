@@ -536,7 +536,7 @@ sb_probe_nodes_json() {
     to_entries | {
       log: { level: "error" },
       inbounds: map({ type: "socks", tag: ("in-" + (.key | tostring)), listen: "127.0.0.1", listen_port: ($base + .key) }),
-      outbounds: (map(.value | to_ob("out-" + (.key | tostring))) + [{ type: "direct", tag: "direct" }]),
+      outbounds: (map((.key | tostring) as $k | .value | to_ob("out-" + $k)) + [{ type: "direct", tag: "direct" }]),
       route: {
         rules: map({ inbound: ["in-" + (.key | tostring)], outbound: ("out-" + (.key | tostring)) }),
         final: "direct"

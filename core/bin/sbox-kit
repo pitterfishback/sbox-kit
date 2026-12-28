@@ -41,8 +41,11 @@ _sb_enabled_protos_text() {
   if [[ ${#list[@]} -eq 0 ]]; then
     echo "无"
   else
-    local IFS=' · '
-    echo "${list[*]}"
+    local out="${list[0]}" i
+    for ((i = 1; i < ${#list[@]}; i++)); do
+      out="${out} · ${list[$i]}"
+    done
+    echo "$out"
   fi
 }
 
@@ -51,12 +54,12 @@ _sb_sub_summary_text() {
   fmts="$("$JQ_BIN" -r '(.subscription.formats // []) | map(if .=="flclash" then "FlClash" elif .=="v2ray" then "v2rayN" elif .=="singbox" then "sing-box" else . end) | join(" / ")' "$SBOX_PROFILE" 2>/dev/null || true)"
   host_mode="$(sb_get '.subscription.hosting' 'none')"
   local hlabel="仅本地"
-  [[ "$host_mode" == "static_dir" ]] && hlabel="静态目录(Caddy/Nginx)"
+  [[ "$host_mode" == "static_dir" ]] && hlabel="静态目录 (Caddy/Nginx)"
   [[ "$host_mode" == "builtin" ]] && hlabel="直链插件"
   if [[ -z "$fmts" ]]; then
-    echo "未启用 ($hlabel)"
+    echo "未启用 · ${hlabel}"
   else
-    echo "${fmts} (${hlabel})"
+    echo "${fmts} · ${hlabel}"
   fi
 }
 
@@ -402,7 +405,12 @@ run_main_menu() {
       local entry k id nm st f
       for entry in "${plugin_entries[@]}"; do
         IFS='|' read -r k id nm st f <<< "$entry"
-        printf '  %s[%s]%s %-14s  %s\n' "$GREEN" "$k" "$R" "$nm" "$st"
+        # 计算东亚宽字符显示宽度，保证中文插件名严格对齐
+        local pad_len=16 disp_w
+        disp_w="$(awk -v s="$nm" 'BEGIN{w=0; n=length(s); for(i=1;i<=n;i++){c=substr(s,i,1); w+=(c ~ /[\x00-\x7f]/)?1:2} print w}' 2>/dev/null || echo 12)"
+        local spaces=$((pad_len - disp_w))
+        [[ "$spaces" -lt 2 ]] && spaces=2
+        printf '  %s[%s]%s %s%*s%s\n' "$GREEN" "$k" "$R" "$nm" "$spaces" "" "$st"
         pkeys_hint="${pkeys_hint}${k}/"
       done
     fi
