@@ -426,13 +426,29 @@ menu_maintenance() {
   done
 }
 
+_sb_os_short() {
+  if [[ -r /etc/os-release ]]; then
+    local id="" ver=""
+    id="$(awk -F= '$1=="ID"{gsub(/"/,"",$2); print $2}' /etc/os-release 2>/dev/null || true)"
+    ver="$(awk -F= '$1=="VERSION_ID"{gsub(/"/,"",$2); print $2}' /etc/os-release 2>/dev/null || true)"
+    case "$id" in
+      debian) echo "Debian ${ver}" ;;
+      ubuntu) echo "Ubuntu ${ver}" ;;
+      *)      echo "${id:-Linux} ${ver}" ;;
+    esac
+  else
+    uname -s
+  fi
+}
+
 # ==================== 主面板循环 ====================
 run_main_menu() {
   while true; do
-    local hname mode sb_ver
-    hname="$(sb_get '.host.name' "$(hostname)")"
-    mode="$(sb_get '.host.mode' 'full')"
+    local sys_host os_label sb_ver nat_tag=""
+    sys_host="$(hostname 2>/dev/null || echo unknown)"
+    os_label="$(_sb_os_short)"
     sb_ver="$(sb_singbox_current_ver)"
+    [[ "$(sb_get '.host.is_nat' 'false')" == "true" ]] && nat_tag=" · NAT"
 
     # 动态收集所有已启且声明了 PLUGIN_KEY 的插件
     local plugin_entries=() line
@@ -442,8 +458,9 @@ run_main_menu() {
 
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '       🚀 sbox-kit 控制面板  (%s · %s)\n' "$hname" "$mode"
+    printf '                 🚀 sbox-kit 控制面板\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
+    printf '  当前主机   : %s  %s(%s%s)%s\n' "$sys_host" "$DIM" "$os_label" "$nat_tag" "$R"
     printf '  核心状态   : sing-box %s %s\n' "$sb_ver" "$(sb_service_badge sing-box)"
     printf '  已启协议   : %s\n' "$(_sb_enabled_protos_text)"
     printf '  订阅输出   : %s\n' "$(_sb_sub_summary_text)"
