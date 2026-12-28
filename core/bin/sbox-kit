@@ -78,7 +78,13 @@ _sb_menu_row() {
   disp_w="$(_sb_display_width "$title")"
   spaces=$((pad_len - disp_w))
   [[ "$spaces" -lt 2 ]] && spaces=2
-  printf '  %s[%s]%s%*s %s%*s%s\n' "$color" "$key" "$R" "$kpad" "" "$title" "$spaces" "" "$desc"
+  if [[ -z "$desc" ]]; then
+    printf '  %s[%s]%s%*s %s\n' "$color" "$key" "$R" "$kpad" "" "$title"
+  elif [[ "$desc" == *$'\033'* ]]; then
+    printf '  %s[%s]%s%*s %s%*s%s\n' "$color" "$key" "$R" "$kpad" "" "$title" "$spaces" "" "$desc"
+  else
+    printf '  %s[%s]%s%*s %s%*s%s%s%s\n' "$color" "$key" "$R" "$kpad" "" "$title" "$spaces" "" "$DIM" "$desc" "$R"
+  fi
 }
 
 _sb_pick_proto() {
@@ -131,7 +137,7 @@ _sb_show_qr() {
   local title="$1" payload="$2"
   echo ""
   printf '%s=== 二维码：%s ===%s\n' "$CYAN" "$title" "$R"
-  qrencode -t ANSIUTF8 -m 1 "$payload"
+  qrencode -t ANSIUTF8 -l L -m 1 "$payload"
   printf '%s链接：%s%s\n' "$DIM" "$payload" "$R"
   _sb_pause
 }
@@ -483,7 +489,7 @@ menu_protocols() {
   done
 }
 
-# ==================== [5] 检测与体检 ====================
+# ==================== [5] 体检优化 ====================
 _sb_outbound_strategy_label() {
   local st
   st="$(sb_get '.host.outbound_strategy' '')"
@@ -499,20 +505,100 @@ _sb_outbound_strategy_label() {
   esac
 }
 
+# 实时检测本机可优化项，每行输出 "短标签|具体建议"
+_sb_collect_advice() {
+  # 1. BBR 拥塞控制检测（仅在可调内核环境下提示）
+  if [[ -w /proc/sys/net/ipv4/tcp_congestion_control ]]; then
+    local cc
+    cc="$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo '')"
+    if [[ -n "$cc" && "$cc" != "bbr" ]]; then
+      printf 'BBR|当前拥塞算法为 %s，建议在 [4] 插件管理 -> [1] 推荐插件 开启「BBR 加速」提升跨国速度\n' "$cc"
+    fi
+  fi
+
+  # 2. VMess 开启但未配 Argo 隧道
+  if [[ "$(sb_get '.protocols.vmess.enabled' 'false')" == "true" ]]; then
+    if ! ([[ -f "$SBOX_PLUGINS_OFFICIAL/argo.sh" ]] && sb_plugin_is_enabled argo official && [[ -s "$SBOX_DATA_DIR/argo.json" ]]); then
+      printf 'Argo|VMess 当前为无 TLS 基础模式，建议在 [4] 插件管理 开启「Argo 隧道」升级 443 加密通道（或在 [2] 协议参数 关闭 VMess）\n'
+    fi
+  fi
+
+  # 3. 订阅链接为 HTTP 明文直链
+  local hosting pub_url
+  hosting="$(sb_get '.subscription.hosting' 'none')"
+  pub_url="$(sb_get '.subscription.public_url' '')"
+  if [[ "$hosting" != "none" && "$pub_url" == http://* ]]; then
+    printf 'HTTPS|当前订阅走 HTTP 明文：有域名建议搭配 Caddy/Nginx 反代升级 HTTPS（见 [1]->[4] 示例）；无域名建议在「订阅直链」切为 5 分钟临时模式减少端口暴露\n'
+  fi
+
+  # 4. 快捷分流指向本地 SOCKS5 但端口未监听
+  if [[ -f "$SBOX_PLUGINS_OFFICIAL/route-preset.sh" ]] && sb_plugin_is_enabled route-preset official && [[ -s "$SBOX_DATA_DIR/route-preset.json" ]]; then
+    local need_socks shost sport
+    need_socks="$("$JQ_BIN" -r 'if (.ai_mode=="socks" or .stream_mode=="socks" or ((.custom_socks_domains // []) | length) > 0) then "1" else "0" end' "$SBOX_DATA_DIR/route-preset.json" 2>/dev/null || echo 0)"
+    if [[ "$need_socks" == "1" ]]; then
+      shost="$("$JQ_BIN" -r '.socks_host // "127.0.0.1"' "$SBOX_DATA_DIR/route-preset.json" 2>/dev/null || echo 127.0.0.1)"
+      sport="$("$JQ_BIN" -r '.socks_port // 40000' "$SBOX_DATA_DIR/route-preset.json" 2>/dev/null || echo 40000)"
+      if ! ss -tln 2>/dev/null | grep -E "[:.]${sport}[[:space:]]" >/dev/null; then
+        printf '代理|「快捷分流」已指向本地代理 %s:%s 但端口未监听，建议到 [4] 插件管理 安装并启动「赛风/WARP」\n' "$shost" "$sport"
+      fi
+    fi
+  fi
+}
+
+_sb_advice_summary_line() {
+  local tags=() line tag msg
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    tag="${line%%|*}"
+    tags+=("$tag")
+  done < <(_sb_collect_advice)
+
+  local cnt=${#tags[@]}
+  if [[ "$cnt" -eq 0 ]]; then
+    echo "节点测速 / 送中检测 / 访问外网 IP 策略"
+    return 0
+  fi
+  local joined="${tags[0]}" i
+  for ((i = 1; i < cnt; i++)); do
+    joined="${joined} / ${tags[$i]}"
+  done
+  printf '%s发现 %d 项优化建议（%s）%s' "$YELLOW" "$cnt" "$joined" "$R"
+}
+
 menu_diagnostics() {
   while true; do
+    local adv_lines=() line tag msg
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && adv_lines+=("$line")
+    done < <(_sb_collect_advice)
+
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '                   🩺 网络体检\n'
+    printf '                   🩺 体检优化\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '  访问外网策略 : %s\n' "$(_sb_outbound_strategy_label)"
+    echo ""
+    printf '  %s【本机优化建议】%s\n' "$BOLD" "$R"
+    if [[ ${#adv_lines[@]} -eq 0 ]]; then
+      printf '  %s✓ 当前配置状态良好，暂无待优化项%s\n' "$GREEN" "$R"
+    else
+      local ai=1
+      for line in "${adv_lines[@]}"; do
+        tag="${line%%|*}"; msg="${line#*|}"
+        printf '  %s!%s %d. [%s] %s\n' "$YELLOW" "$R" "$ai" "$tag" "$msg"
+        ai=$((ai + 1))
+      done
+    fi
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
     printf '  [1] 本机公网 IPv4 / IPv6 送中检测\n'
     printf '  [2] 实测当前全部本机节点连通性 (Google 204 & 出口 IP)\n'
     printf '  [3] 设置访问外网 IP 策略 (仅V4 / 仅V6 / V4优先 / V6优先 / 默认)\n'
+    if [[ ${#adv_lines[@]} -gt 0 ]]; then
+      printf '  [4] 前往 [4] 插件管理 一键处理上述优化建议\n'
+    fi
     printf '  [0] 返回\n'
     local sel=""
-    read -r -p "请选择 [0-3, 回车返回]: " sel || return 0
+    read -r -p "请选择 [回车返回]: " sel || return 0
     sel="$(_sb_trim "$sel")"
     case "$sel" in
       1)
@@ -550,6 +636,9 @@ menu_diagnostics() {
           5) sb_set '.host.outbound_strategy = "default" | .host.ipv4_only = false' && (sb_apply_config || true) ;;
           *) sb_warn "无效选择" ;;
         esac
+        ;;
+      4)
+        [[ ${#adv_lines[@]} -gt 0 ]] && (sb_plugin_manager_menu || true) || sb_warn "无效输入"
         ;;
       0|"") return 0 ;;
       *) sb_warn "无效输入" ;;
@@ -869,7 +958,7 @@ run_main_menu() {
     _sb_menu_row "2" "$CYAN" "协议参数" "增删 5 协议 / 改端口(NAT) / UUID·SNI / 证书" 1
     _sb_menu_row "3" "$CYAN" "内核升级" "检查并安全升级 (失败自动还原旧版)" 1
     _sb_menu_row "4" "$CYAN" "插件管理" "$(_sb_plugins_summary_line)" 1
-    _sb_menu_row "5" "$CYAN" "网络体检" "节点测速 / 送中检测 / 访问外网 IP 策略" 1
+    _sb_menu_row "5" "$CYAN" "体检优化" "$(_sb_advice_summary_line)" 1
     _sb_menu_row "6" "$CYAN" "服务维护" "重启服务 / 看报错日志 / 备份配置 / 彻底卸载" 1
     _sb_print_main_sub_block
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"

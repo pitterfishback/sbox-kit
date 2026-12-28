@@ -374,7 +374,7 @@ plugin_menu() {
       printf '  [2] 立即开启 5 分钟临时直链 (扫完自动关)\n'
     fi
     printf '  [3] 切换运行模式 (常驻直链 ↔ 临时阅后即焚)\n'
-    printf '  [4] 修改直链端口 / 自定义对外 IP 或域名\n'
+    printf '  [4] 修改直链端口 / 绑定订阅域名 (可选，默认自动用本机 IP)\n'
     printf '  [5] 检查并放行订阅端口 (防火墙提示)\n'
     if [[ "$mode" == "temp" ]] && _sh_temp_running; then
       printf '  [6] 立即手动关闭临时直链\n'
@@ -427,7 +427,7 @@ plugin_menu() {
             continue
           fi
         fi
-        read -r -p "自定义对外 IP 或域名 (当前 ${host:-自动}，输入 auto 恢复自动，留空不改): " nh || continue
+        read -r -p "绑定订阅域名 (仅在已解析域名或 NAT 入口不同时填写，普通机器留空自动用本机 IP，输入 auto 恢复自动): " nh || continue
         nh="$(_sb_trim "$nh")"
         if [[ "$nh" == "auto" ]]; then
           _sh_set '.public_host = ""'

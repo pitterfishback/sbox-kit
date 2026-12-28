@@ -414,7 +414,8 @@ sb_firewall_hint() {
   fi
 
   local yn=""
-  read -r -p "是否一键放行以上全部端口（仅开本套件端口，不动 SSH 与现有规则）? [y/N]: " yn || true
+  printf '  %s说明：以下仅为本套件运行必须的节点与订阅端口（不动 SSH 及现有规则）；如不放行，客户端可能连不上节点或无法拉取订阅。%s\n' "$DIM" "$R"
+  read -r -p "是否一键放行以上必须端口? [y/N]: " yn || true
   yn="$(_sb_trim "$yn")"
   [[ "$yn" =~ ^[Yy]$ ]] || return 0
 

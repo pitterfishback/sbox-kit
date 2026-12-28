@@ -123,7 +123,7 @@ _inst_row() {
   local dw sp
   dw="$(_sb_display_width "$title")"
   sp=$((12 - dw)); [[ "$sp" -lt 2 ]] && sp=2
-  printf '  %s[%s]%s %s%*s%s\n' "$CYAN" "$key" "$R" "$title" "$sp" "" "$desc"
+  printf '  %s[%s]%s %s%*s%s%s%s\n' "$CYAN" "$key" "$R" "$title" "$sp" "" "$DIM" "$desc" "$R"
 }
 
 USED_PORTS=" "
@@ -207,27 +207,26 @@ _inst_show_share_result() {
 
     local total_q=${#qr_urls[@]} qi
     if [[ "$total_q" -gt 0 ]]; then
+      # 先竖排打印全部已选格式的小尺寸二维码，再把全部订阅链接集中放最底部（方便直接复制，扫码往上滑即可）
+      if command -v qrencode >/dev/null 2>&1; then
+        for ((qi = 0; qi < total_q; qi++)); do
+          echo ""
+          printf '  %s📱 [%d/%d] %s二维码：%s\n' "$GREEN" "$((qi + 1))" "$total_q" "${qr_titles[$qi]}" "$R"
+          qrencode -t ANSIUTF8 -l L -m 1 "${qr_urls[$qi]}"
+        done
+      fi
+
+      echo ""
+      printf '  %s全部订阅链接（直接复制导入客户端，如需扫码请上滑）：%s\n' "$BOLD" "$R"
       for ((qi = 0; qi < total_q; qi++)); do
         local dw sp
         dw="$(_sb_display_width "${qr_titles[$qi]}")"
         sp=$((18 - dw)); [[ "$sp" -lt 1 ]] && sp=1
         printf '  %s%*s: %s\n' "${qr_titles[$qi]}" "$sp" "" "${qr_urls[$qi]}"
       done
-
-      if command -v qrencode >/dev/null 2>&1; then
-        for ((qi = 0; qi < total_q; qi++)); do
-          echo ""
-          printf '  %s📱 [%d/%d] %s二维码：%s\n' "$GREEN" "$((qi + 1))" "$total_q" "${qr_titles[$qi]}" "$R"
-          qrencode -t ANSIUTF8 -m 1 "${qr_urls[$qi]}"
-        done
-      fi
     fi
-    printf '  %s提示：进入 sb 后主面板也会直接展示以上订阅链接；进阶插件可在 [4] 插件管理按需安装。%s\n' "$DIM" "$R"
+    printf '  %s提示：进入 sb 后主面板底部也会直接展示以上订阅链接；进阶插件可在 [4] 插件管理按需安装。%s\n' "$DIM" "$R"
   else
-    if [[ -s "$SBOX_DATA_DIR/links.txt" ]]; then
-      printf '  %s全部单节点分享链接（可直接复制导入客户端）：%s\n' "$BOLD" "$R"
-      sed 's/^/  /' "$SBOX_DATA_DIR/links.txt"
-    fi
     local first_nm="" first_ln="" pref_nm="" pref_ln="" nm ln
     while IFS=$'\t' read -r nm ln; do
       [[ -n "$ln" ]] || continue
@@ -243,7 +242,12 @@ _inst_show_share_result() {
     if [[ -n "$qr_payload" ]] && command -v qrencode >/dev/null 2>&1; then
       echo ""
       printf '  %s📱 主力节点二维码（%s，手机客户端扫码即连）：%s\n' "$GREEN" "$qr_title" "$R"
-      qrencode -t ANSIUTF8 -m 1 "$qr_payload"
+      qrencode -t ANSIUTF8 -l L -m 1 "$qr_payload"
+    fi
+    if [[ -s "$SBOX_DATA_DIR/links.txt" ]]; then
+      echo ""
+      printf '  %s全部单节点分享链接（直接复制导入客户端，如需扫码请上滑）：%s\n' "$BOLD" "$R"
+      sed 's/^/  /' "$SBOX_DATA_DIR/links.txt"
     fi
     if [[ -f "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh" ]] && sb_plugin_is_enabled sub-httpd official; then
       printf '  %s提示：订阅直链当前为临时模式，进入 sb -> [4] 插件管理（或按 s）即可临时开启 5 分钟整份订阅链接。%s\n' "$DIM" "$R"
@@ -457,7 +461,7 @@ kp="$(sb_gen_reality_keypair)"
 r_priv="$(printf '%s\n' "$kp" | awk '/PrivateKey:/{print $2}')"
 r_pub="$(printf '%s\n' "$kp" | awk '/PublicKey:/{print $2}')"
 r_sid="$(sb_rand_hex 4)"
-sub_tok="$(sb_gen_uuid)"
+sub_tok="$(sb_rand_hex 8)"
 sb_gen_self_signed_cert "www.bing.com"
 
 tmp_p="$(mktemp "$SBOX_ETC_DIR/.profile.XXXXXX")"

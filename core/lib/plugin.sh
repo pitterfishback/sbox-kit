@@ -523,36 +523,151 @@ EOF
   esac
 }
 
-sb_plugin_manager_menu() {
-  local official_catalog=(
-    "sub-httpd:内置订阅直链服务"
-    "argo:Argo 隧道与优选管理"
-    "vwarp:赛风出口 / 可选 WARP"
-    "route-preset:AI 与流媒体快捷分流"
-    "bbr-tune:BBR + FQ 网络加速"
-  )
+_SBOX_OFFICIAL_CATALOG=(
+  "sub-httpd:内置订阅直链服务"
+  "argo:Argo 隧道与优选管理"
+  "vwarp:赛风出口 / 可选 WARP"
+  "route-preset:AI 与流媒体快捷分流"
+  "bbr-tune:BBR + FQ 网络加速"
+)
+
+# 统一管理单个已安装插件（推荐/自定义共用一套体验，交互型插件回车默认直接打开菜单）
+_sb_manage_installed_plugin() {
+  local kind="$1" pid="$2" pf="$3"
+  [[ -f "$pf" ]] || { sb_warn "插件文件不存在: $pf"; return 0; }
+
+  _sb_plugin_load "$pf"
+  local pnm="$PLUGIN_NAME" pdesc="$PLUGIN_DESC" def_k="$PLUGIN_KEY" has_menu=0
+  declare -F plugin_menu >/dev/null 2>&1 && has_menu=1
+  _sb_plugin_reset
+
+  local eff_k st_b key_desc kind_label
+  eff_k="$(sb_plugin_effective_key "$pid" "$def_k")"
+  if [[ "$kind" == "official" ]]; then
+    kind_label="推荐插件"
+    [[ -n "$pdesc" ]] || pdesc="$(_sb_official_detail "$pid")"
+  else
+    kind_label="自定义插件"
+  fi
+  sb_plugin_is_enabled "$pid" "$kind" && st_b="${GREEN}已启用${R}" || st_b="${YELLOW}已停用${R}"
+  if [[ "$has_menu" -eq 1 ]]; then
+    [[ -n "$eff_k" ]] && key_desc="支持在主面板盲敲 [${eff_k}] 一步直达" || key_desc="在插件管理内打开（可设置盲敲快捷键）"
+  else
+    key_desc="后台自动生效插件（无交互菜单）"
+  fi
+
+  _sb_print_plugin_card "$pid" "$pnm" "$kind_label" "$st_b" "$pdesc" "$key_desc" "$pf"
+
+  local op="" act=""
+  if [[ "$kind" == "official" ]]; then
+    printf '  [1] 进入插件菜单(默认)  [2] 启用/禁用  [3] 自定义快捷键  [4] 一键卸载  [0] 返回\n'
+    read -r -p "请选择 [0-4，回车默认进入菜单]: " act || return 0
+    act="$(_sb_trim "$act")"
+    [[ -z "$act" ]] && act="1"
+    case "$act" in
+      1) op="menu" ;; 2) op="toggle" ;; 3) op="key" ;; 4) op="uninstall" ;; 0) return 0 ;;
+      *) sb_warn "无效输入"; return 0 ;;
+    esac
+  elif [[ "$has_menu" -eq 1 ]]; then
+    printf '  [1] 进入插件菜单(默认)  [2] 启用/禁用  [3] 自定义快捷键  [4] 编辑源码  [5] 一键卸载  [0] 返回\n'
+    read -r -p "请选择 [0-5，回车默认进入菜单]: " act || return 0
+    act="$(_sb_trim "$act")"
+    [[ -z "$act" ]] && act="1"
+    case "$act" in
+      1) op="menu" ;; 2) op="toggle" ;; 3) op="key" ;; 4) op="edit" ;; 5) op="uninstall" ;; 0) return 0 ;;
+      *) sb_warn "无效输入"; return 0 ;;
+    esac
+  else
+    printf '  [1] 启用/禁用  [2] 编辑源码  [3] 一键卸载  [0] 返回\n'
+    read -r -p "请选择 [0-3，回车返回]: " act || return 0
+    act="$(_sb_trim "$act")"
+    [[ -z "$act" || "$act" == "0" ]] && return 0
+    case "$act" in
+      1) op="toggle" ;; 2) op="edit" ;; 3) op="uninstall" ;;
+      *) sb_warn "无效输入"; return 0 ;;
+    esac
+  fi
+
+  case "$op" in
+    menu) sb_plugin_run_menu_by_file "$pf" || true ;;
+    toggle) sb_plugin_toggle "$pid" "$kind" && (sb_sync_all || true) ;;
+    key) sb_plugin_set_key_menu "$pid" "$def_k" || true ;;
+    edit)
+      local ed="${EDITOR:-$(command -v nano 2>/dev/null || command -v vi 2>/dev/null || true)}"
+      if [[ -n "$ed" ]]; then
+        "$ed" "$pf" || true
+        if _sb_validate_plugin_file "$pf"; then
+          sb_sync_all || true
+        fi
+      else
+        sb_warn "未找到 nano/vi 编辑器，文件位于: $pf"
+      fi
+      ;;
+    uninstall)
+      local yn=""
+      if [[ "$kind" == "official" ]]; then
+        read -r -p "确认一键卸载推荐插件 [${pid}]? [y/N]: " yn || return 0
+        if [[ "$(_sb_trim "$yn")" =~ ^[Yy]$ ]]; then
+          sb_plugin_uninstall_official "$pid" || true
+          sb_sync_all || true
+        fi
+      else
+        read -r -p "确认一键卸载并删除自定义插件 [${pid}]? [y/N]: " yn || return 0
+        if [[ "$(_sb_trim "$yn")" =~ ^[Yy]$ ]]; then
+          _sb_plugin_load "$pf"
+          declare -F plugin_uninstall >/dev/null 2>&1 && (plugin_uninstall || true)
+          _sb_plugin_reset
+          rm -f "$pf"
+          sb_set --arg id "$pid" '.plugins.disabled = ((.plugins.disabled // []) - [$id]) | .plugins.keys = ((.plugins.keys // {}) | del(.[$id]))'
+          sb_ok "已卸载并删除自定义插件: ${pid}"
+          sb_info "清理提醒：若该插件曾自行安装过额外系统包，可按需运行 apt autoremove 清理不再需要的残留包。"
+          sb_sync_all || true
+        fi
+      fi
+      ;;
+  esac
+}
+
+_sb_pm_handle_official_index() {
+  local idx="$1"
+  if [[ "$idx" -lt 1 || "$idx" -gt "${#_SBOX_OFFICIAL_CATALOG[@]}" ]]; then
+    sb_warn "无效编号"
+    return 0
+  fi
+  local item="${_SBOX_OFFICIAL_CATALOG[$((idx - 1))]}"
+  local pid="${item%%:*}" pdesc="${item#*:}"
+  local pf="$SBOX_PLUGINS_OFFICIAL/${pid}.sh"
+  if [[ -f "$pf" ]]; then
+    _sb_manage_installed_plugin official "$pid" "$pf"
+  else
+    _sb_print_plugin_card "$pid" "$pdesc" "推荐插件" "${DIM}未安装${R}" "$(_sb_official_detail "$pid")" "安装后可在 [4] 插件管理中打开"
+    local yn=""
+    read -r -p "确认安装推荐插件 [${pid}]? [Y/n]: " yn || return 0
+    if [[ -z "$yn" || "$(_sb_trim "$yn")" =~ ^[Yy]$ ]]; then
+      if sb_plugin_install_official "$pid"; then
+        sb_sync_all || true
+      fi
+    fi
+  fi
+}
+
+# ---- [4] -> [1] 推荐插件（纯数字 1..5） ----
+_sb_pm_recommended_menu() {
   while true; do
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '                    🧩 插件管理\n'
+    printf '                   ✨ 推荐插件\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '  %s【推荐插件】%s (%s)\n' "$BOLD" "$R" "$SBOX_PLUGINS_OFFICIAL"
     local idx=1 item pid pdesc st extra_st dw sp
-    for item in "${official_catalog[@]}"; do
+    for item in "${_SBOX_OFFICIAL_CATALOG[@]}"; do
       pid="${item%%:*}"; pdesc="${item#*:}"
       extra_st=""
       if [[ -f "$SBOX_PLUGINS_OFFICIAL/${pid}.sh" ]]; then
         if sb_plugin_is_enabled "$pid" official; then
           _sb_plugin_load "$SBOX_PLUGINS_OFFICIAL/${pid}.sh"
-          if declare -F plugin_status >/dev/null 2>&1; then
-            extra_st="$(plugin_status 2>/dev/null | head -n 1 || true)"
-          fi
+          declare -F plugin_status >/dev/null 2>&1 && extra_st="$(plugin_status 2>/dev/null | head -n 1 || true)"
           _sb_plugin_reset
-          if [[ -n "$extra_st" ]]; then
-            st="${GREEN}已启用${R} · ${extra_st}"
-          else
-            st="${GREEN}已启用${R}"
-          fi
+          [[ -n "$extra_st" ]] && st="${GREEN}已启用${R} · ${extra_st}" || st="${GREEN}已启用${R}"
         else
           st="${YELLOW}已安装(停用)${R}"
         fi
@@ -561,155 +676,200 @@ sb_plugin_manager_menu() {
       fi
       dw="$(_sb_display_width "$pdesc")"
       sp=$((22 - dw)); [[ "$sp" -lt 2 ]] && sp=2
-      printf '    [%d] %-13s %s%*s%s\n' "$idx" "$pid" "$pdesc" "$sp" "" "$st"
+      printf '  %s[%d]%s %-13s %s%s%s%*s%s\n' "$CYAN" "$idx" "$R" "$pid" "$DIM" "$pdesc" "$R" "$sp" "" "$st"
       idx=$((idx + 1))
     done
+    printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
+    printf '  %s[0]%s 返回\n' "$CYAN" "$R"
+    local sel=""
+    read -r -p "请选择 [0-${#_SBOX_OFFICIAL_CATALOG[@]}，回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel")"
+    [[ -z "$sel" || "$sel" == "0" ]] && return 0
+    if [[ "$sel" =~ ^[0-9]+$ && "$sel" -ge 1 && "$sel" -le "${#_SBOX_OFFICIAL_CATALOG[@]}" ]]; then
+      _sb_pm_handle_official_index "$sel"
+    else
+      sb_warn "无效编号: $sel"
+    fi
+  done
+}
 
-    echo ""
-    printf '  %s【自定义插件】%s (%s)\n' "$BOLD" "$R" "$SBOX_PLUGINS_CUSTOM"
+# ---- [4] -> [2] 自定义插件（纯数字：[1] 新增插件，[2].. 已装自定义插件） ----
+_sb_pm_custom_menu() {
+  while true; do
     local custom_files=() f
     shopt -s nullglob
     for f in "$SBOX_PLUGINS_CUSTOM"/*.sh; do
       custom_files+=("$f")
     done
     shopt -u nullglob
+
+    echo ""
+    printf '%s========================================================%s\n' "$CYAN" "$R"
+    printf '                  🛠️  自定义插件\n'
+    printf '%s========================================================%s\n' "$CYAN" "$R"
+    printf '  %s[1]%s 新增插件      %s网址拉取 / 本地导入 / 生成模板 / 封装外部脚本%s\n' "$GREEN" "$R" "$DIM" "$R"
+    printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
+    printf '  %s【本机自定义插件】%s %s(%s)%s\n' "$BOLD" "$R" "$DIM" "$SBOX_PLUGINS_CUSTOM" "$R"
     if [[ ${#custom_files[@]} -eq 0 ]]; then
-      printf '    %s(暂无自定义插件，输入 add 可直接导入或生成模板)%s\n' "$DIM" "$R"
+      printf '    %s(暂无自定义插件，输入 1 即可新增)%s\n' "$DIM" "$R"
     else
-      local cidx=1
+      local idx=2 st extra_st dw sp
       for f in "${custom_files[@]}"; do
         _sb_plugin_load "$f"
+        extra_st=""
         if sb_plugin_is_enabled "$PLUGIN_REG_ID" custom; then
-          st="${GREEN}已启用${R}"
+          declare -F plugin_status >/dev/null 2>&1 && extra_st="$(plugin_status 2>/dev/null | head -n 1 || true)"
+          [[ -n "$extra_st" ]] && st="${GREEN}已启用${R} · ${extra_st}" || st="${GREEN}已启用${R}"
         else
-          st="${YELLOW}已禁用${R}"
+          st="${YELLOW}已停用${R}"
         fi
         dw="$(_sb_display_width "$PLUGIN_NAME")"
         sp=$((20 - dw)); [[ "$sp" -lt 2 ]] && sp=2
-        printf '    [c%d] %-20s %s%*s%s\n' "$cidx" "$PLUGIN_REG_ID" "$PLUGIN_NAME" "$sp" "" "$st"
-        cidx=$((cidx + 1))
+        printf '  %s[%d]%s %s%*s%s%s%s  %s\n' "$CYAN" "$idx" "$R" "$PLUGIN_NAME" "$sp" "" "$DIM" "($PLUGIN_REG_ID)" "$R" "$st"
+        idx=$((idx + 1))
       done
       _sb_plugin_reset
     fi
-
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
-    printf '  %s[add]%s 新增自定义插件 (URL 拉取 / 本地导入 / 生成模板)\n' "$GREEN" "$R"
-    printf '  输入 [1-%d] 管推荐插件 / [c1..] 管自定义插件 / [add] 新增 / [0] 返回\n' "${#official_catalog[@]}"
+    printf '  %s[0]%s 返回\n' "$CYAN" "$R"
+    local max_sel=$(( ${#custom_files[@]} + 1 ))
     local sel=""
-    read -r -p "请选择 [回车返回]: " sel || return 0
-    sel="$(_sb_trim "$sel" | tr '[:upper:]' '[:lower:]')"
-    [[ "$sel" == "0" || -z "$sel" ]] && return 0
-
-    if [[ "$sel" == "add" || "$sel" == "new" || "$sel" == "n" ]]; then
+    read -r -p "请选择 [0-${max_sel}，回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel")"
+    [[ -z "$sel" || "$sel" == "0" ]] && return 0
+    if [[ "$sel" == "1" ]]; then
       sb_plugin_add_custom_menu || true
-    elif [[ "$sel" =~ ^[1-9]$ && "$sel" -le "${#official_catalog[@]}" ]]; then
-      item="${official_catalog[$((sel - 1))]}"
-      pid="${item%%:*}"
-      if [[ ! -f "$SBOX_PLUGINS_OFFICIAL/${pid}.sh" ]]; then
-        _sb_print_plugin_card "$pid" "${item#*:}" "推荐插件" "${DIM}未安装${R}" "$(_sb_official_detail "$pid")" "安装后可在主菜单一键直达"
-        local yn=""
-        read -r -p "确认安装推荐插件 [${pid}]? [Y/n]: " yn || continue
-        if [[ -z "$yn" || "$yn" =~ ^[Yy]$ ]]; then
-          if sb_plugin_install_official "$pid"; then
-            sb_sync_all || true
-          fi
-        fi
-      else
-        local pf="$SBOX_PLUGINS_OFFICIAL/${pid}.sh"
-        _sb_plugin_load "$pf"
-        local pnm="$PLUGIN_NAME" pdesc="$PLUGIN_DESC" def_k="$PLUGIN_KEY"
-        _sb_plugin_reset
-        local eff_k st_b key_desc
-        eff_k="$(sb_plugin_effective_key "$pid" "$def_k")"
-        sb_plugin_is_enabled "$pid" official && st_b="${GREEN}已启用${R}" || st_b="${YELLOW}已停用${R}"
-        [[ -n "$eff_k" ]] && key_desc="主菜单按 [${eff_k}] 一步直达" || key_desc="已从主菜单隐藏（可自定义恢复）"
-        _sb_print_plugin_card "$pid" "$pnm" "推荐插件" "$st_b" "${pdesc:-$(_sb_official_detail "$pid")}" "$key_desc" "$pf"
-        printf '  [1] 进入插件菜单(默认)  [2] 启用/禁用  [3] 自定义快捷键  [4] 一键卸载  [0] 返回\n'
-        local act=""
-        read -r -p "请选择 [0-4, 回车默认进入菜单]: " act || continue
-        act="$(_sb_trim "$act")"
-        [[ -z "$act" ]] && act="1"
-        case "$act" in
-          1) sb_plugin_run_menu_by_file "$pf" || true ;;
-          2) sb_plugin_toggle "$pid" official && (sb_sync_all || true) ;;
-          3) sb_plugin_set_key_menu "$pid" "$def_k" || true ;;
-          4)
-            local yn=""
-            read -r -p "确认一键卸载 [${pid}]? [y/N]: " yn || continue
-            if [[ "$yn" =~ ^[Yy]$ ]]; then
-              sb_plugin_uninstall_official "$pid" || true
-              sb_sync_all || true
-            fi
-            ;;
-          0) ;;
-        esac
-      fi
-    elif [[ "$sel" =~ ^c([0-9]+)$ ]]; then
-      local ci="${BASH_REMATCH[1]}"
-      if [[ "$ci" -ge 1 && "$ci" -le "${#custom_files[@]}" ]]; then
-        f="${custom_files[$((ci - 1))]}"
-        _sb_plugin_load "$f"
-        local cid="$PLUGIN_REG_ID" cnm="$PLUGIN_NAME" cdesc="$PLUGIN_DESC" def_k="$PLUGIN_KEY" has_menu=0
-        declare -F plugin_menu >/dev/null 2>&1 && has_menu=1
-        _sb_plugin_reset
-        local eff_k st_b key_desc
-        eff_k="$(sb_plugin_effective_key "$cid" "$def_k")"
-        sb_plugin_is_enabled "$cid" custom && st_b="${GREEN}已启用${R}" || st_b="${YELLOW}已禁用${R}"
-        if [[ "$has_menu" -eq 1 ]]; then
-          [[ -n "$eff_k" ]] && key_desc="主菜单按 [${eff_k}] 一步直达" || key_desc="仅在插件管理内点击运行（可设置快捷键）"
-        else
-          key_desc="后台自动生效插件（无需主菜单快捷键）"
-        fi
-        _sb_print_plugin_card "$cid" "$cnm" "自定义插件" "$st_b" "$cdesc" "$key_desc" "$f"
-        local op="" act=""
-        if [[ "$has_menu" -eq 1 ]]; then
-          printf '  [1] 打开菜单  [2] 启用/禁用  [3] 自定义快捷键  [4] 编辑源码  [5] 一键卸载  [0] 返回\n'
-          read -r -p "请选择 [0-5, 回车返回]: " act || continue
-          act="$(_sb_trim "$act")"
-          case "$act" in
-            1) op="menu" ;; 2) op="toggle" ;; 3) op="key" ;; 4) op="edit" ;; 5) op="uninstall" ;;
-          esac
-        else
-          printf '  [1] 启用/禁用  [2] 编辑源码  [3] 一键卸载  [0] 返回\n'
-          read -r -p "请选择 [0-3, 回车返回]: " act || continue
-          act="$(_sb_trim "$act")"
-          case "$act" in
-            1) op="toggle" ;; 2) op="edit" ;; 3) op="uninstall" ;;
-          esac
-        fi
-        case "$op" in
-          menu) sb_plugin_run_menu_by_file "$f" || true ;;
-          toggle) sb_plugin_toggle "$cid" custom && (sb_sync_all || true) ;;
-          key) sb_plugin_set_key_menu "$cid" "$def_k" || true ;;
-          edit)
-            local ed="${EDITOR:-$(command -v nano 2>/dev/null || command -v vi 2>/dev/null || true)}"
-            if [[ -n "$ed" ]]; then
-              "$ed" "$f" || true
-              if _sb_validate_plugin_file "$f"; then
-                sb_sync_all || true
-              fi
-            else
-              sb_warn "未找到 nano/vi 编辑器，文件位于: $f"
-            fi
-            ;;
-          uninstall)
-            local yn=""
-            read -r -p "确认一键卸载并删除自定义插件 [${cid}]? [y/N]: " yn || continue
-            if [[ "$yn" =~ ^[Yy]$ ]]; then
-              _sb_plugin_load "$f"
-              declare -F plugin_uninstall >/dev/null 2>&1 && (plugin_uninstall || true)
-              _sb_plugin_reset
-              rm -f "$f"
-              sb_set --arg id "$cid" '.plugins.disabled = ((.plugins.disabled // []) - [$id]) | .plugins.keys = ((.plugins.keys // {}) | del(.[$id]))'
-              sb_ok "已卸载并删除自定义插件: ${cid}"
-              sb_info "清理提醒：若该插件（如第三方测速脚本）曾自行安装过额外系统包，可按需运行 apt autoremove 清理不再需要的残留包。"
-              sb_sync_all || true
-            fi
-            ;;
-        esac
-      fi
+    elif [[ "$sel" =~ ^[0-9]+$ && "$sel" -ge 2 && "$sel" -le "$max_sel" ]]; then
+      local cf="${custom_files[$((sel - 2))]}"
+      _sb_manage_installed_plugin custom "$(basename "$cf" .sh)" "$cf"
     else
-      sb_warn "无效输入: $sel"
+      sb_warn "无效编号: $sel"
     fi
+  done
+}
+
+# 收集本机全部已安装插件（先推荐后自定义），每行 "kind|id|file"
+_sb_collect_all_installed_plugins() {
+  local f
+  shopt -s nullglob
+  for f in "$SBOX_PLUGINS_OFFICIAL"/*.sh; do
+    printf 'official|%s|%s\n' "$(basename "$f" .sh)" "$f"
+  done
+  for f in "$SBOX_PLUGINS_CUSTOM"/*.sh; do
+    printf 'custom|%s|%s\n' "$(basename "$f" .sh)" "$f"
+  done
+  shopt -u nullglob
+}
+
+# ---- [4] -> [3] 已安装插件（集中展示全部已装推荐 + 自定义插件，纯数字 1..N） ----
+_sb_pm_installed_menu() {
+  while true; do
+    local rows=() line
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && rows+=("$line")
+    done < <(_sb_collect_all_installed_plugins)
+
+    echo ""
+    printf '%s========================================================%s\n' "$CYAN" "$R"
+    printf '                  📦 已安装插件\n'
+    printf '%s========================================================%s\n' "$CYAN" "$R"
+    if [[ ${#rows[@]} -eq 0 ]]; then
+      printf '  %s(本机暂未安装任何插件，可返回选 [1] 推荐插件 或 [2] 自定义插件 新增)%s\n' "$DIM" "$R"
+    else
+      local idx=1 kind pid pf st extra_st tag_lbl dw sp
+      for line in "${rows[@]}"; do
+        IFS='|' read -r kind pid pf <<< "$line"
+        _sb_plugin_load "$pf"
+        extra_st=""
+        if sb_plugin_is_enabled "$pid" "$kind"; then
+          declare -F plugin_status >/dev/null 2>&1 && extra_st="$(plugin_status 2>/dev/null | head -n 1 || true)"
+          [[ -n "$extra_st" ]] && st="${GREEN}已启用${R} · ${extra_st}" || st="${GREEN}已启用${R}"
+        else
+          st="${YELLOW}已停用${R}"
+        fi
+        [[ "$kind" == "official" ]] && tag_lbl="推荐" || tag_lbl="自定义"
+        dw="$(_sb_display_width "$PLUGIN_NAME")"
+        sp=$((16 - dw)); [[ "$sp" -lt 2 ]] && sp=2
+        printf '  %s[%d]%s %s%*s%s[%s]%s  %s\n' "$CYAN" "$idx" "$R" "$PLUGIN_NAME" "$sp" "" "$DIM" "$tag_lbl" "$R" "$st"
+        idx=$((idx + 1))
+      done
+      _sb_plugin_reset
+    fi
+    printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
+    printf '  %s[0]%s 返回\n' "$CYAN" "$R"
+    local sel=""
+    read -r -p "请选择 [0-${#rows[@]}，回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel")"
+    [[ -z "$sel" || "$sel" == "0" ]] && return 0
+    if [[ "$sel" =~ ^[0-9]+$ && "$sel" -ge 1 && "$sel" -le "${#rows[@]}" ]]; then
+      local kind pid pf
+      IFS='|' read -r kind pid pf <<< "${rows[$((sel - 1))]}"
+      _sb_manage_installed_plugin "$kind" "$pid" "$pf"
+    else
+      sb_warn "无效编号: $sel"
+    fi
+  done
+}
+
+# ---- [4] 插件管理总入口（纯数字 1/2/3，同时支持 11..15 / 21.. / 31.. 快捷直跳） ----
+sb_plugin_manager_menu() {
+  while true; do
+    local off_total="${#_SBOX_OFFICIAL_CATALOG[@]}" off_inst=0 cust_inst=0 f
+    shopt -s nullglob
+    for f in "$SBOX_PLUGINS_OFFICIAL"/*.sh; do off_inst=$((off_inst + 1)); done
+    for f in "$SBOX_PLUGINS_CUSTOM"/*.sh; do cust_inst=$((cust_inst + 1)); done
+    shopt -u nullglob
+    local all_inst=$((off_inst + cust_inst))
+
+    echo ""
+    printf '%s========================================================%s\n' "$CYAN" "$R"
+    printf '                    🧩 插件管理\n'
+    printf '%s========================================================%s\n' "$CYAN" "$R"
+    _sb_menu_row "1" "$CYAN" "推荐插件"   "浏览与安装推荐插件（共 ${off_total} 个 · 已装 ${off_inst} 个）" 1
+    _sb_menu_row "2" "$CYAN" "自定义插件" "新增或管理自定义插件（已装 ${cust_inst} 个）" 1
+    _sb_menu_row "3" "$CYAN" "已安装插件" "集中管理本机全部已装插件（共 ${all_inst} 个）" 1
+    printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
+    _sb_menu_row "0" "$CYAN" "返回" "" 1
+    printf '%s========================================================%s\n' "$CYAN" "$R"
+
+    local sel=""
+    read -r -p "请选择 [0-3，回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel")"
+    [[ -z "$sel" || "$sel" == "0" ]] && return 0
+
+    case "$sel" in
+      1) _sb_pm_recommended_menu ;;
+      2) _sb_pm_custom_menu ;;
+      3) _sb_pm_installed_menu ;;
+      1[1-9])
+        _sb_pm_handle_official_index "${sel#1}"
+        ;;
+      21)
+        sb_plugin_add_custom_menu || true
+        ;;
+      2[2-9])
+        local cfiles=() cf_idx=$(( ${sel#2} - 2 ))
+        shopt -s nullglob
+        for f in "$SBOX_PLUGINS_CUSTOM"/*.sh; do cfiles+=("$f"); done
+        shopt -u nullglob
+        if [[ "$cf_idx" -ge 0 && "$cf_idx" -lt "${#cfiles[@]}" ]]; then
+          _sb_manage_installed_plugin custom "$(basename "${cfiles[$cf_idx]}" .sh)" "${cfiles[$cf_idx]}"
+        else
+          sb_warn "未找到对应自定义插件: $sel"
+        fi
+        ;;
+      3[1-9])
+        local irows=() iline i_idx=$(( ${sel#3} - 1 ))
+        while IFS= read -r iline; do [[ -n "$iline" ]] && irows+=("$iline"); done < <(_sb_collect_all_installed_plugins)
+        if [[ "$i_idx" -ge 0 && "$i_idx" -lt "${#irows[@]}" ]]; then
+          local kind pid pf
+          IFS='|' read -r kind pid pf <<< "${irows[$i_idx]}"
+          _sb_manage_installed_plugin "$kind" "$pid" "$pf"
+        else
+          sb_warn "未找到对应已安装插件: $sel"
+        fi
+        ;;
+      *) sb_warn "无效输入: $sel" ;;
+    esac
   done
 }

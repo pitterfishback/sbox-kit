@@ -455,7 +455,7 @@ sb_render_subscriptions() {
   local tok sub_dir work
   tok="$(sb_get '.subscription.token')"
   if [[ -z "$tok" ]]; then
-    tok="$(sb_gen_uuid)"
+    tok="$(sb_rand_hex 8)"
     sb_set --arg t "$tok" '.subscription.token = $t'
   fi
   sub_dir="$SBOX_SUB_PUBLIC_DIR/$tok"
