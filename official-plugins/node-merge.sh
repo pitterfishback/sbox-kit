@@ -2,8 +2,8 @@
 # official-plugins/node-merge.sh - 外部节点聚合插件（现 sb2 通用版：优选 IP / 显隐 / 批量连通性实测）
 PLUGIN_API="1"
 PLUGIN_ID="node-merge"
-PLUGIN_NAME="节点聚合 (sb2)"
-PLUGIN_DESC="聚合外部落地/家宽节点至本机订阅，支持换优选 IP 与批量实测"
+PLUGIN_NAME="节点聚合"
+PLUGIN_DESC="聚合外部落地/家宽节点至本机订阅，支持换优选与批量实测"
 PLUGIN_KEY="e"
 
 EXTRA_JSON="${SBOX_DATA_DIR}/extra-nodes.json"
@@ -128,7 +128,7 @@ plugin_menu() {
     def="$(_nm_get '.argo_default_host' '未设置')"
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    printf '            🏡 外部节点聚合 & 优选 IP (sb2)\n'
+    printf '              🏡 外部节点聚合 & 优选管理\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '  挂载状态   : %s\n' "$([[ "$en" == "true" ]] && echo "${GREEN}已启用 (${cnt} 节点)${R}" || echo "${YELLOW}已隐藏 (${cnt} 节点)${R}")"
     printf '  Argo 优选  : %s  %s(默认: %s)%s\n' "$srv" "$DIM" "$def" "$R"

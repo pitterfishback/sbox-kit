@@ -347,14 +347,14 @@ EOF
 }
 
 sb_plugin_manager_menu() {
-  local official_catalog=("argo:Argo 隧道与优选管理" "node-merge:外部节点聚合 (sb2)" "vwarp:赛风出口 / 可选 WARP")
+  local official_catalog=("argo:Argo 隧道与优选管理" "node-merge:外部节点聚合与实测" "vwarp:赛风出口 / 可选 WARP")
   while true; do
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '                    🧩 插件管理\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '  %s【官方插件】%s (%s)\n' "$BOLD" "$R" "$SBOX_PLUGINS_OFFICIAL"
-    local idx=1 item pid pdesc st
+    local idx=1 item pid pdesc st dw sp
     for item in "${official_catalog[@]}"; do
       pid="${item%%:*}"; pdesc="${item#*:}"
       if [[ -f "$SBOX_PLUGINS_OFFICIAL/${pid}.sh" ]]; then
@@ -366,7 +366,9 @@ sb_plugin_manager_menu() {
       else
         st="${DIM}未安装${R}"
       fi
-      printf '    [%d] %-12s %-24s %s\n' "$idx" "$pid" "$pdesc" "$st"
+      dw="$(_sb_display_width "$pdesc")"
+      sp=$((24 - dw)); [[ "$sp" -lt 2 ]] && sp=2
+      printf '    [%d] %-12s %s%*s%s\n' "$idx" "$pid" "$pdesc" "$sp" "" "$st"
       idx=$((idx + 1))
     done
 
@@ -389,7 +391,9 @@ sb_plugin_manager_menu() {
         else
           st="${YELLOW}已禁用${R}"
         fi
-        printf '    [c%d] %-18s %-20s %s\n' "$cidx" "$PLUGIN_ID" "$PLUGIN_NAME" "$st"
+        dw="$(_sb_display_width "$PLUGIN_NAME")"
+        sp=$((20 - dw)); [[ "$sp" -lt 2 ]] && sp=2
+        printf '    [c%d] %-20s %s%*s%s\n' "$cidx" "$PLUGIN_ID" "$PLUGIN_NAME" "$sp" "" "$st"
         cidx=$((cidx + 1))
       done
       _sb_plugin_reset

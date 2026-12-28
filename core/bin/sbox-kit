@@ -78,6 +78,44 @@ _sb_display_width() {
   echo $(( chars + (bytes - chars) / 2 ))
 }
 
+_sb_trim() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+_sb_pause() {
+  [[ -t 0 ]] || return 0
+  read -r -p "${DIM}按回车继续...${R}" _ || true
+}
+
+_sb_menu_row() {
+  local key="$1" color="$2" title="$3" desc="$4"
+  local pad_len=14 disp_w spaces
+  disp_w="$(_sb_display_width "$title")"
+  spaces=$((pad_len - disp_w))
+  [[ "$spaces" -lt 2 ]] && spaces=2
+  printf '  %s[%s]%s %s%*s%s\n' "$color" "$key" "$R" "$title" "$spaces" "" "$desc"
+}
+
+_sb_pick_proto() {
+  local prompt="${1:-选择协议}"
+  printf '  [1] vless   [2] hy2   [3] tuic5   [4] anytls   [5] vmess   [0] 取消\n' >&2
+  local raw=""
+  read -r -p "${prompt} [1-5 或协议名，回车取消]: " raw || return 1
+  raw="$(_sb_trim "$raw" | tr '[:upper:]' '[:lower:]')"
+  case "$raw" in
+    1|vless)  echo "vless" ;;
+    2|hy2)    echo "hy2" ;;
+    3|tuic5)  echo "tuic5" ;;
+    4|anytls) echo "anytls" ;;
+    5|vmess)  echo "vmess" ;;
+    0|"")     return 1 ;;
+    *)        sb_warn "无效协议: $raw"; return 1 ;;
+  esac
+}
+
 # ==================== [1] 节点与订阅 ====================
 _sb_node_stack_label() {
   local ns
@@ -119,7 +157,8 @@ menu_nodes_and_sub() {
     printf '  [5] 切换节点地址模式 (双栈 V6+V4 / 仅 IPv6 / 仅 IPv4)\n'
     printf '  [0] 返回\n'
     local sel=""
-    read -r -p "请选择 [0-5]: " sel || return 0
+    read -r -p "请选择 [0-5, 回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel")"
     case "$sel" in
       1)
         [[ -f "$SBOX_DATA_DIR/links.txt" ]] || sb_render_subscriptions
@@ -129,6 +168,7 @@ menu_nodes_and_sub() {
         else
           sb_warn "暂无可用节点链接。"
         fi
+        _sb_pause
         ;;
       2) sb_sync_all ;;
       3)
@@ -227,44 +267,39 @@ menu_protocols() {
     printf '  [5] 重新签发 10 年自签证书 / 设置自定义真证书路径\n'
     printf '  [0] 返回\n'
     local sel=""
-    read -r -p "请选择 [0-5]: " sel || return 0
+    read -r -p "请选择 [0-5, 回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel")"
     case "$sel" in
       1)
         local target=""
-        read -r -p "输入要切换开关的协议名 (vless/hy2/tuic5/anytls/vmess): " target || continue
-        case "$target" in
-          vless|hy2|tuic5|anytls|vmess)
-            local cur next
-            cur="$(sb_get ".protocols.${target}.enabled" "false")"
-            [[ "$cur" == "true" ]] && next="false" || next="true"
-            sb_set ".protocols.${target}.enabled = ${next}"
-            sb_sync_all
-            if [[ "$target" == "vmess" && "$next" == "true" ]] && ! sb_plugin_is_enabled argo official; then
-              sb_warn "当前 VMess 为无 TLS 基础模式，适合套 CDN 回源，建议勿国内长期裸 IP 直连。"
-            fi
-            ;;
-          *) sb_warn "无效协议名" ;;
-        esac
+        target="$(_sb_pick_proto '切换哪项协议开关')" || continue
+        local cur next
+        cur="$(sb_get ".protocols.${target}.enabled" "false")"
+        [[ "$cur" == "true" ]] && next="false" || next="true"
+        sb_set ".protocols.${target}.enabled = ${next}"
+        sb_sync_all
+        if [[ "$target" == "vmess" && "$next" == "true" ]] && ! sb_plugin_is_enabled argo official; then
+          sb_warn "当前 VMess 为无 TLS 基础模式，适合套 CDN 回源，建议勿国内长期裸 IP 直连。"
+        fi
         ;;
       2)
         local target="" old_p new_p new_ext
-        read -r -p "输入协议名 (vless/hy2/tuic5/anytls/vmess): " target || continue
-        case "$target" in
-          vless|hy2|tuic5|anytls|vmess)
-            old_p="$(sb_get ".protocols.${target}.port")"
-            read -r -p "输入新的监听端口 (当前 ${old_p}): " new_p || continue
-            [[ "$new_p" =~ ^[0-9]+$ && "$new_p" -ge 1 && "$new_p" -le 65535 ]] || { sb_err "端口无效"; continue; }
-            new_ext="$new_p"
-            if [[ "$is_nat" == "true" ]]; then
-              read -r -p "NAT 面板外部映射端口 (回车同监听端口 ${new_p}): " new_ext || continue
-              [[ -z "$new_ext" ]] && new_ext="$new_p"
-            fi
-            sb_set ".protocols.${target}.port = ${new_p} | .protocols.${target}.ext_port = ${new_ext}"
-            sb_sync_all
-            sb_warn "端口已变更 (${old_p} → ${new_p})，请记得同步核对你的防火墙 (nftables/ufw) 放行规则！"
-            ;;
-          *) sb_warn "无效协议名" ;;
-        esac
+        target="$(_sb_pick_proto '修改哪项协议端口')" || continue
+        old_p="$(sb_get ".protocols.${target}.port")"
+        read -r -p "输入新的监听端口 (当前 ${old_p}，留空取消): " new_p || continue
+        new_p="$(_sb_trim "$new_p")"
+        [[ -n "$new_p" ]] || continue
+        [[ "$new_p" =~ ^[0-9]+$ && "$new_p" -ge 1 && "$new_p" -le 65535 ]] || { sb_err "端口无效 (需 1~65535)"; continue; }
+        new_ext="$new_p"
+        if [[ "$is_nat" == "true" ]]; then
+          read -r -p "NAT 面板外部映射端口 (回车同监听端口 ${new_p}): " new_ext || continue
+          new_ext="$(_sb_trim "$new_ext")"
+          [[ -z "$new_ext" ]] && new_ext="$new_p"
+          [[ "$new_ext" =~ ^[0-9]+$ && "$new_ext" -ge 1 && "$new_ext" -le 65535 ]] || { sb_err "外部端口无效"; continue; }
+        fi
+        sb_set ".protocols.${target}.port = ${new_p} | .protocols.${target}.ext_port = ${new_ext}"
+        sb_sync_all
+        sb_warn "端口已变更 (${old_p} → ${new_p})，请记得同步核对你的防火墙 (nftables/ufw) 放行规则！"
         ;;
       3)
         local nsni=""
@@ -345,13 +380,15 @@ menu_diagnostics() {
     printf '  [3] 设置全局出站 IP 策略 (仅V4 / 仅V6 / V4优先 / V6优先 / 默认)\n'
     printf '  [0] 返回\n'
     local sel=""
-    read -r -p "请选择 [0-3]: " sel || return 0
+    read -r -p "请选择 [0-3, 回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel")"
     case "$sel" in
       1)
         echo ""
         sb_info "正在检测本机公网 IPv4 / IPv6 出口状态..."
         sb_check_google_region -4 "IPv4"
         sb_check_google_region -6 "IPv6"
+        _sb_pause
         ;;
       2)
         [[ -f "$SBOX_DATA_DIR/rendered-nodes.json" ]] || sb_render_subscriptions
@@ -362,6 +399,7 @@ menu_diagnostics() {
         sb_info "正在并发实测本机节点..."
         sb_probe_nodes_json "$tmp_local" 10841 || true
         rm -f "$tmp_local"
+        _sb_pause
         ;;
       3)
         printf '  [1] 仅 IPv4 (ipv4_only，最防 IPv6 送中)\n'
@@ -402,13 +440,14 @@ menu_maintenance() {
     printf '  [5] 彻底卸载 sbox-kit\n'
     printf '  [0] 返回\n'
     local sel=""
-    read -r -p "请选择 [0-5]: " sel || return 0
+    read -r -p "请选择 [0-5, 回车返回]: " sel || return 0
+    sel="$(_sb_trim "$sel")"
     case "$sel" in
       1)
         systemctl restart sing-box.service && sleep 1
         sb_ok "sing-box 状态: $(sb_service_badge sing-box)"
         ;;
-      2) journalctl -u sing-box -n 40 --no-pager || true ;;
+      2) journalctl -u sing-box -n 40 --no-pager || true; _sb_pause ;;
       3)
         if "$SING_BOX_BIN" check -c "$SBOX_CONFIG"; then
           sb_ok "config.json 语法校验通过"
@@ -480,12 +519,12 @@ run_main_menu() {
     printf '  已启协议   : %s\n' "$(_sb_enabled_protos_text)"
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
     printf '  %s【核心管理】%s\n' "$BOLD" "$R"
-    printf '  %s[1]%s 节点与订阅      看链接与订阅 / 刷新订阅 / 选格式与托管\n' "$CYAN" "$R"
-    printf '  %s[2]%s 协议与参数      增删 5 协议 / 改端口(NAT) / UUID·SNI / 证书\n' "$CYAN" "$R"
-    printf '  %s[3]%s 内核安全升级    官方源校验并带回滚升级 sing-box 与插件内核\n' "$CYAN" "$R"
-    printf '  %s[4]%s 插件管理        开关官方插件 / 新增·管理自定义插件\n' "$CYAN" "$R"
-    printf '  %s[5]%s 检测与体检      节点测速 / 送中检测 / 出站 IP 策略\n' "$CYAN" "$R"
-    printf '  %s[6]%s 服务与维护      重启服务 / 看报错日志 / 备份配置 / 彻底卸载\n' "$CYAN" "$R"
+    _sb_menu_row "1" "$CYAN" "节点与订阅" "看链接与订阅 / 刷新订阅 / 选格式与托管"
+    _sb_menu_row "2" "$CYAN" "协议与参数" "增删 5 协议 / 改端口(NAT) / UUID·SNI / 证书"
+    _sb_menu_row "3" "$CYAN" "内核升级"   "官方源校验并带回滚升级 sing-box 与插件内核"
+    _sb_menu_row "4" "$CYAN" "插件管理"   "开关官方插件 / 新增·管理自定义插件"
+    _sb_menu_row "5" "$CYAN" "检测与体检" "节点测速 / 送中检测 / 出站 IP 策略"
+    _sb_menu_row "6" "$CYAN" "服务与维护" "重启服务 / 看报错日志 / 备份配置 / 彻底卸载"
 
     local pkeys_hint=""
     if [[ ${#plugin_entries[@]} -gt 0 ]]; then
@@ -494,11 +533,7 @@ run_main_menu() {
       local entry k id nm st f
       for entry in "${plugin_entries[@]}"; do
         IFS='|' read -r k id nm st f <<< "$entry"
-        local pad_len=16 disp_w spaces
-        disp_w="$(_sb_display_width "$nm")"
-        spaces=$((pad_len - disp_w))
-        [[ "$spaces" -lt 2 ]] && spaces=2
-        printf '  %s[%s]%s %s%*s%s\n' "$GREEN" "$k" "$R" "$nm" "$spaces" "" "$st"
+        _sb_menu_row "$k" "$GREEN" "$nm" "$st"
         pkeys_hint="${pkeys_hint}${k}/"
       done
     fi
@@ -509,11 +544,11 @@ run_main_menu() {
 
     local prompt="请选择 [1-6"
     [[ -n "$pkeys_hint" ]] && prompt="${prompt} / ${pkeys_hint%/}"
-    prompt="${prompt} / 0]: "
+    prompt="${prompt} / 0, 回车退出]: "
 
     local sel=""
     read -r -p "$prompt" sel || { echo ""; return 0; }
-    sel="$(printf '%s' "$sel" | tr '[:upper:]' '[:lower:]')"
+    sel="$(_sb_trim "$sel" | tr '[:upper:]' '[:lower:]')"
     case "$sel" in
       0|"") return 0 ;;
       1) menu_nodes_and_sub ;;
