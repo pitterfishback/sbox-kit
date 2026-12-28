@@ -54,7 +54,7 @@ _vwarp_download_bin() {
   [[ -n "$tag" ]] || { sb_err "无法获取 Vwarp 最新版本号"; return 1; }
 
   tmpdir="$(mktemp -d /tmp/.vwarp-dl.XXXXXX)"
-  trap 'rm -rf "$tmpdir"' RETURN
+  trap "rm -rf '${tmpdir}'; trap - RETURN" RETURN
 
   # 从 GitHub Release API 精准匹配 linux-amd64 / linux-arm64 资源链接
   asset_url="$(curl -fsSL --connect-timeout 15 --max-time 30 "https://api.github.com/repos/voidr3aper-anon/Vwarp/releases/tags/${tag}" 2>/dev/null \

@@ -422,7 +422,7 @@ sb_render_subscriptions() {
   chmod 755 "$sub_dir"
 
   work="$(mktemp -d /tmp/.sbox-sub.XXXXXX)"
-  trap 'rm -rf "$work"' RETURN
+  trap "rm -rf '${work}'; trap - RETURN" RETURN
 
   # 1. 生成基础节点数组
   sb_build_base_nodes_json "$work/nodes.json"
@@ -488,12 +488,7 @@ sb_probe_nodes_json() {
   local tmpdir
   tmpdir="$(mktemp -d /tmp/.sbox-probe.XXXXXX)"
   local pid=""
-  _probe_cleanup() {
-    [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
-    [[ -n "$pid" ]] && wait "$pid" 2>/dev/null || true
-    rm -rf "$tmpdir"
-  }
-  trap _probe_cleanup RETURN
+  trap '[[ -n "${pid:-}" ]] && kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null || true; rm -rf "'"${tmpdir}"'"; trap - RETURN' RETURN
 
   # 构建多入口临时客户端配置
   "$JQ_BIN" --argjson base "$base_port" '

@@ -16,7 +16,7 @@ sb_install_singbox_version() {
   arch="$(sb_arch)" || return 1
   url="https://github.com/SagerNet/sing-box/releases/download/v${ver}/sing-box-${ver}-linux-${arch}.tar.gz"
   tmpdir="$(mktemp -d /tmp/.sbox-up-sb.XXXXXX)"
-  trap 'rm -rf "$tmpdir"' RETURN
+  trap "rm -rf '${tmpdir}'; trap - RETURN" RETURN
 
   sb_info "下载官方 sing-box v${ver} (${arch})..."
   sb_download "$url" "$tmpdir/sb.tar.gz" || return 1
