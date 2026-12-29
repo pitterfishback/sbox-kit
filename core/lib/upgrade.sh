@@ -69,7 +69,7 @@ sb_self_upgrade() {
   for f in common.sh plugin.sh config.sh sub.sh upgrade.sh; do
     sb_download "${SBOX_REPO_RAW}/core/lib/${f}" "$tmpdir/lib/${f}" || return 1
   done
-  for f in sub-httpd.sh argo.sh vwarp.sh route-preset.sh bbr-tune.sh; do
+  for f in sub-httpd.sh argo.sh vwarp.sh route-preset.sh bbr-tune.sh caddy-sub.sh; do
     sb_download "${SBOX_REPO_RAW}/official-plugins/${f}" "$tmpdir/official-plugins-cache/${f}" || true
   done
 
@@ -98,9 +98,65 @@ sb_self_upgrade() {
   sb_ok "sbox-kit 脚本已更新完成（配置与自定义插件均保留），请重新输入 sb 生效最新界面！"
 }
 
+_sb_singbox_upgrade_submenu() {
+  local cur_sb="$1" lat_sb="$2" pre_sb="$3"
+  local has_bak=0
+  [[ -f "$SBOX_BAK_DIR/sing-box.bak" ]] && has_bak=1
+  while true; do
+    echo ""
+    printf '%s========================================================%s\n' "$CYAN" "$R"
+    printf '                   sing-box 升级\n'
+    printf '%s========================================================%s\n' "$CYAN" "$R"
+    printf '  当前版本 : %s\n' "$cur_sb"
+    printf '  最新正式 : %s  |  最新预览 : %s\n' "${lat_sb:-查询失败}" "${pre_sb:-无}"
+    printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
+    sb_menu_row "1" "$CYAN" "最新正式版" "升级到稳定正式版 (${lat_sb:-查询失败})" 14
+    sb_menu_row "2" "$CYAN" "最新预览版" "尝鲜最新 beta/alpha 版 (${pre_sb:-无})" 14
+    sb_menu_row "3" "$CYAN" "指定版本"   "手动输入版本号（支持升/降级，如 1.11.0）" 14
+    [[ "$has_bak" -eq 1 ]] && sb_menu_row "4" "$YELLOW" "回退上一版" "一键恢复上次升级前的本地备份内核" 14
+    sb_menu_row "0" "$CYAN" "返回"       "" 14
+    printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
+    local sub="" target="" yn=""
+    read -r -p "请选择 [回车返回]: " sub || return 0
+    case "$(_sb_trim "$sub")" in
+      1)
+        [[ -n "$lat_sb" ]] && (sb_install_singbox_version "$lat_sb" || true) || sb_err "未获取到最新正式版"
+        _sb_pause; return 0
+        ;;
+      2)
+        [[ -n "$pre_sb" ]] && (sb_install_singbox_version "$pre_sb" || true) || sb_err "未获取到最新预览版"
+        _sb_pause; return 0
+        ;;
+      3)
+        read -r -p "输入目标版本号（如 1.11.0，留空取消）: " target || continue
+        target="$(_sb_trim "$target")"
+        if [[ -n "$target" ]]; then
+          sb_install_singbox_version "$target" || true
+          _sb_pause; return 0
+        fi
+        ;;
+      4)
+        [[ "$has_bak" -eq 1 ]] || { sb_warn "暂无可回退的本地备份内核"; continue; }
+        read -r -p "确认回退到上次升级前的 sing-box 备份版本? [y/N]: " yn || continue
+        if [[ "$(_sb_trim "$yn")" =~ ^[Yy]$ ]]; then
+          if sb_rollback_bin "$SING_BOX_BIN"; then
+            systemctl restart sing-box.service || true; sleep 1
+            sb_ok "已回退 sing-box 至 $(sb_singbox_current_ver)"
+          else
+            sb_err "回退失败，备份文件不可用。"
+          fi
+          _sb_pause; return 0
+        fi
+        ;;
+      0|"") return 0 ;;
+      *) sb_warn "无效输入" ;;
+    esac
+  done
+}
+
 sb_upgrade_menu() {
   while true; do
-    sb_info "正在检测最新版本（sing-box / 脚本 / 插件）..."
+    sb_info "正在检测最新版本（sing-box / 本套件 / 插件）..."
     local cur_sb lat_tag lat_sb pre_tag pre_sb rem_kit
     cur_sb="$(sb_singbox_current_ver)"
     lat_tag="$(sb_github_latest_tag 'SagerNet/sing-box')"
@@ -109,21 +165,26 @@ sb_upgrade_menu() {
     pre_sb="${pre_tag#v}"
     rem_kit="$(sb_remote_script_ver)"
 
-    local sb_upd="" kit_upd=""
+    local sb_upd="" kit_line=""
     [[ -n "$lat_sb" && "$cur_sb" != "$lat_sb" ]] && sb_upd=" ${YELLOW}(有更新!)${R}"
-    [[ -n "$rem_kit" && "$SBOX_VERSION" != "$rem_kit" ]] && kit_upd=" ${YELLOW}(有更新!)${R}"
+    if [[ -n "$rem_kit" && "$SBOX_VERSION" != "$rem_kit" ]]; then
+      kit_line="当前: v${SBOX_VERSION}  |  最新: v${rem_kit} ${YELLOW}(有更新!)${R}"
+    elif [[ -n "$rem_kit" ]]; then
+      kit_line="当前: v${SBOX_VERSION}  |  最新: v${rem_kit} (已是最新)"
+    else
+      kit_line="当前: v${SBOX_VERSION}  |  最新: 暂未获取到（仓库未公开或网络受限）"
+    fi
 
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '                   ⬆️  升级管理\n'
     printf '%s========================================================%s\n' "$CYAN" "$R"
-    sb_menu_row "1" "$CYAN" "sing-box 升级" "升级或切换代理内核（支持正式版 / 预览版 / 指定版本）" 15
-    printf '      %s当前: %s  |  最新正式: %s%s  |  预览尝鲜: %s%s\n' \
-      "$DIM" "$cur_sb" "${lat_sb:-查询失败}" "$sb_upd" "${pre_sb:-无}" "$R"
+    sb_menu_row "1" "$CYAN" "sing-box 升级" "升级、尝鲜预览版、指定或回退内核版本" 15
+    printf '      %s当前: %s  |  最新正式: %s%s%s  |  预览尝鲜: %s%s\n' \
+      "$DIM" "$cur_sb" "${lat_sb:-查询失败}" "$R" "$sb_upd" "${pre_sb:-无}" "$R"
     echo ""
-    sb_menu_row "2" "$CYAN" "脚本自身升级"  "更新 sbox-kit 核心与推荐插件（不动配置与自定义插件）" 15
-    printf '      %s当前: v%s  |  最新正式: %s%s%s\n' \
-      "$DIM" "$SBOX_VERSION" "${rem_kit:+v$rem_kit}" "${rem_kit:-未获取到}" "$kit_upd" "$R"
+    sb_menu_row "2" "$CYAN" "本套件升级"    "更新 sbox-kit 核心与推荐插件（不动配置与自定义插件）" 15
+    printf '      %s%s%s\n' "$DIM" "$kit_line" "$R"
     echo ""
     sb_menu_row "3" "$CYAN" "插件内核升级"  "检查并带回滚升级已装插件依赖（cloudflared / vwarp 等）" 15
     sb_menu_row "4" "$CYAN" "全部一键升级"  "按低内存串行依次升级全部组件（每步清缓存防爆内存）" 15
@@ -135,29 +196,9 @@ sb_upgrade_menu() {
     read -r -p "请选择 [0-4，回车返回]: " sel || return 0
     sel="$(_sb_trim "$sel")"
     case "$sel" in
-      1)
-        printf '  [1] 升级最新正式版 (%s)   [2] 尝鲜最新预览版 (%s)   [3] 手动指定版本   [0] 取消\n' "${lat_sb:-?}" "${pre_sb:-?}"
-        local sub="" target=""
-        read -r -p "  选择 [0-3]: " sub || continue
-        case "$(_sb_trim "$sub")" in
-          1) [[ -n "$lat_sb" ]] && (sb_install_singbox_version "$lat_sb" || true) || sb_err "未获取到最新正式版" ;;
-          2) [[ -n "$pre_sb" ]] && (sb_install_singbox_version "$pre_sb" || true) || sb_err "未获取到最新预览版" ;;
-          3)
-            read -r -p "  输入目标版本号（如 1.14.11，留空取消）: " target || continue
-            target="$(_sb_trim "$target")"
-            [[ -n "$target" ]] && (sb_install_singbox_version "$target" || true)
-            ;;
-        esac
-        _sb_pause
-        ;;
-      2)
-        sb_self_upgrade || true
-        _sb_pause
-        ;;
-      3)
-        sb_plugins_run_upgrades || true
-        _sb_pause
-        ;;
+      1) _sb_singbox_upgrade_submenu "$cur_sb" "$lat_sb" "$pre_sb" ;;
+      2) sb_self_upgrade || true; _sb_pause ;;
+      3) sb_plugins_run_upgrades || true; _sb_pause ;;
       4)
         # 严格低内存串行：每项升级自带 temp 目录清理，绝不并发占用双份 RAM/tmp
         if [[ -n "$lat_sb" && "$cur_sb" != "$lat_sb" ]]; then
@@ -169,7 +210,7 @@ sb_upgrade_menu() {
         if [[ -n "$rem_kit" && "$SBOX_VERSION" != "$rem_kit" ]]; then
           sb_self_upgrade || true
         elif [[ -n "$rem_kit" ]]; then
-          sb_ok "sbox-kit 脚本已是最新 (v${SBOX_VERSION})"
+          sb_ok "sbox-kit 套件已是最新 (v${SBOX_VERSION})"
         fi
         _sb_pause
         ;;

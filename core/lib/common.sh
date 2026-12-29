@@ -36,11 +36,15 @@ sb_ok()   { printf '%s✓%s %s\n' "$GREEN" "$R" "$*"; }
 sb_warn() { printf '%s!%s %s\n' "$YELLOW" "$R" "$*" >&2; }
 sb_err()  { printf '%s✗%s %s\n' "$RED" "$R" "$*" >&2; }
 
-# UTF-8 中英文混排显示宽度计算
+# UTF-8 中英文混排显示宽度计算（剔除变体选择符与 ZWJ，修正 2 字节间隔符 · 的奇偶进位误差）
 _sb_display_width() {
-  local s="$1" chars bytes
-  chars=${#s}
-  bytes="$(LC_ALL=C printf '%s' "$s" | wc -c)"
+  local s="$1" clean chars bytes
+  clean="${s//$'\xef\xb8\x8f'/}"
+  clean="${clean//$'\xef\xb8\x8e'/}"
+  clean="${clean//$'\xe2\x80\x8d'/}"
+  clean="${clean//·/.}"
+  chars=${#clean}
+  bytes="$(LC_ALL=C printf '%s' "$clean" | wc -c)"
   echo $(( chars + (bytes - chars) / 2 ))
 }
 
@@ -345,6 +349,13 @@ _sb_collect_required_ports() {
       printf '%s|tcp|订阅直链\n' "$sh_port"
     fi
   fi
+
+  if [[ -f "$SBOX_PLUGINS_OFFICIAL/caddy-sub.sh" ]] && sb_plugin_is_enabled caddy-sub official && [[ -s "$SBOX_DATA_DIR/caddy-sub.json" ]]; then
+    if [[ "$(sb_json_get "$SBOX_DATA_DIR/caddy-sub.json" '.mode' '')" == "managed" ]]; then
+      printf '80|tcp|Caddy-HTTP\n'
+      printf '443|tcp|Caddy-HTTPS\n'
+    fi
+  fi
 }
 
 _sb_port_is_open() {
@@ -370,6 +381,186 @@ _sb_port_is_open() {
       done < <(_sb_nft_drop_input_chains)
       [[ "$had_chain" -eq 1 ]] && return 0 || return 0
       ;;
+  esac
+}
+
+_sb_port_is_listening() {
+  local proto="$1" port="$2"
+  if [[ "$proto" == "udp" ]]; then
+    ss -uln 2>/dev/null | grep -E "[:.]${port}[[:space:]]" >/dev/null
+  else
+    ss -tln 2>/dev/null | grep -E "[:.]${port}[[:space:]]" >/dev/null
+  fi
+}
+
+_sb_fw_record_port() {
+  local proto="$1" port="$2" rec="$SBOX_DATA_DIR/fw-opened.txt"
+  sb_valid_port "$port" || return 0
+  [[ -d "$SBOX_DATA_DIR" ]] || return 0
+  if ! grep -qxF "${port}|${proto}" "$rec" 2>/dev/null; then
+    printf '%s|%s\n' "$port" "$proto" >> "$rec"
+    chmod 600 "$rec" 2>/dev/null || true
+  fi
+}
+
+_sb_fw_unrecord_port() {
+  local proto="$1" port="$2" rec="$SBOX_DATA_DIR/fw-opened.txt" tmp
+  [[ -f "$rec" ]] || return 0
+  tmp="$(mktemp "$SBOX_DATA_DIR/.fwrec.XXXXXX")"
+  grep -vxF "${port}|${proto}" "$rec" > "$tmp" || true
+  sb_atomic_write "$tmp" "$rec" 600
+}
+
+# 生成独立 sbox-fw.service，在重启或 nftables 重载后自动补回本套件运行态规则（绝不改写 /etc/nftables.conf）
+_sb_nft_sync_persist_service() {
+  local rec="$SBOX_DATA_DIR/fw-opened.txt" helper="$SBOX_DATA_DIR/fw-restore.sh" unit="${SBOX_SYSTEMD_DIR}/sbox-fw.service"
+  if [[ ! -s "$rec" ]]; then
+    systemctl disable --now sbox-fw.service 2>/dev/null || true
+    rm -f "$unit" "$helper"
+    systemctl daemon-reload 2>/dev/null || true
+    return 0
+  fi
+  local tmp_h tmp_u
+  tmp_h="$(mktemp "$SBOX_DATA_DIR/.fw-restore.XXXXXX")"
+  cat > "$tmp_h" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+REC="${rec}"
+[[ -s "\$REC" ]] || exit 0
+command -v nft >/dev/null 2>&1 || exit 0
+chains="\$(nft list ruleset 2>/dev/null | awk '
+  /^table / { fam=\$2; tbl=\$3; gsub(/\{$/, "", tbl) }
+  /^[[:space:]]*chain / { chn=\$2; gsub(/\{$/, "", chn) }
+  /hook input/ && /policy drop/ { if (fam && tbl && chn) print fam, tbl, chn }
+')"
+[[ -n "\$chains" ]] || exit 0
+while IFS='|' read -r port proto; do
+  [[ "\$port" =~ ^[0-9]+$ && ( "\$proto" == "tcp" || "\$proto" == "udp" ) ]] || continue
+  while IFS= read -r line; do
+    [[ -n "\$line" ]] || continue
+    read -r fam tbl chn <<< "\$line"
+    if ! nft list chain "\$fam" "\$tbl" "\$chn" 2>/dev/null | grep -E "\${proto}[[:space:]]+dport[[:space:]]+(\{[^}]*\b\${port}\b|\${port}\b).*accept" >/dev/null; then
+      nft add rule "\$fam" "\$tbl" "\$chn" "\$proto" dport "\$port" accept comment '"sbox-kit"' 2>/dev/null \
+        || nft add rule "\$fam" "\$tbl" "\$chn" "\$proto" dport "\$port" accept 2>/dev/null || true
+    fi
+  done <<< "\$chains"
+done < "\$REC"
+EOF
+  sb_atomic_write "$tmp_h" "$helper" 700
+  tmp_u="$(mktemp /tmp/.sbox-fw-unit.XXXXXX)"
+  cat > "$tmp_u" <<EOF
+[Unit]
+Description=Restore sbox-kit nftables runtime rules
+After=nftables.service
+Wants=nftables.service
+PartOf=nftables.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash ${helper}
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  sb_atomic_write "$tmp_u" "$unit" 644
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl enable sbox-fw.service >/dev/null 2>&1 || true
+}
+
+# 收集卸载时需检查清理的本套件端口（去重输出 "port|proto"）
+sb_collect_kit_firewall_ports() {
+  local seen=" " line p proto lbl
+  _add_kit_fp() {
+    local fp="$1" fproto="$2"
+    sb_valid_port "$fp" || return 0
+    [[ "$fproto" == "tcp" || "$fproto" == "udp" ]] || return 0
+    if [[ "$seen" != *" ${fp}|${fproto} "* ]]; then
+      seen="${seen}${fp}|${fproto} "
+      printf '%s|%s\n' "$fp" "$fproto"
+    fi
+  }
+  while IFS='|' read -r p proto lbl; do
+    [[ -n "$p" ]] && _add_kit_fp "$p" "$proto"
+  done < <(_sb_collect_required_ports)
+  if [[ -s "$SBOX_DATA_DIR/sub-httpd.json" ]]; then
+    p="$(sb_json_get "$SBOX_DATA_DIR/sub-httpd.json" '.port' '')"
+    [[ -n "$p" ]] && _add_kit_fp "$p" "tcp"
+  fi
+  if [[ -f "$SBOX_DATA_DIR/fw-opened.txt" ]]; then
+    while IFS='|' read -r p proto; do
+      [[ -n "$p" && -n "$proto" ]] && _add_kit_fp "$p" "$proto"
+    done < "$SBOX_DATA_DIR/fw-opened.txt"
+  fi
+  unset -f _add_kit_fp
+}
+
+_sb_nft_in_persist_conf() {
+  local proto="$1" port="$2" conf="/etc/nftables.conf"
+  [[ -r "$conf" ]] || return 1
+  grep -vE '^[[:space:]]*#' "$conf" \
+    | grep -E "${proto}[[:space:]]+dport[[:space:]]+(\{[^}]*\b${port}\b|${port}\b)" >/dev/null
+}
+
+# 删除单条防火墙端口规则（返回 0=已删除，2=需手动清理，1=未删除）
+_sb_fw_delete_port() {
+  local fw="$1" proto="$2" port="$3" defer_reload="${4:-0}"
+  case "$fw" in
+    ufw)
+      ufw delete allow "${port}/${proto}" >/dev/null 2>&1
+      ;;
+    firewalld)
+      firewall-cmd --permanent --remove-port="${port}/${proto}" >/dev/null 2>&1 || return 1
+      [[ "$defer_reload" == "1" ]] || firewall-cmd --reload >/dev/null 2>&1 || true
+      return 0
+      ;;
+    iptables)
+      local n=0 removed=0
+      while [[ $n -lt 10 ]] && iptables -C INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null; do
+        iptables -D INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null && removed=1 || break
+        n=$((n + 1))
+      done
+      if command -v ip6tables >/dev/null 2>&1; then
+        n=0
+        while [[ $n -lt 10 ]] && ip6tables -C INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null; do
+          ip6tables -D INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null && removed=1 || break
+          n=$((n + 1))
+        done
+      fi
+      [[ "$defer_reload" == "1" ]] || { command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1 || true; }
+      [[ "$removed" -eq 1 ]] && return 0 || return 1
+      ;;
+    nftables)
+      local line fam tbl chn handles h closed=0 chain_closed=0 has_untagged_persist=0
+      while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        read -r fam tbl chn <<< "$line"
+        chain_closed=0
+        # 优先精确删除带 sbox-kit 标记的运行态规则
+        handles="$(nft -a list chain "$fam" "$tbl" "$chn" 2>/dev/null \
+          | awk -v pr="$proto" -v pt="$port" '$1==pr && $2=="dport" && $3==pt && $4=="accept" && index($0, "comment \"sbox-kit\"")>0 {for(i=1;i<=NF;i++) if($i=="handle") print $(i+1)}' || true)"
+        for h in $handles; do
+          [[ "$h" =~ ^[0-9]+$ ]] || continue
+          nft delete rule "$fam" "$tbl" "$chn" handle "$h" 2>/dev/null && { closed=1; chain_closed=1; }
+        done
+        if [[ "$chain_closed" -eq 0 ]]; then
+          if _sb_nft_in_persist_conf "$proto" "$port"; then
+            has_untagged_persist=1
+          else
+            handles="$(nft -a list chain "$fam" "$tbl" "$chn" 2>/dev/null \
+              | awk -v pr="$proto" -v pt="$port" '$1==pr && $2=="dport" && $3==pt && $4=="accept" {for(i=1;i<=NF;i++) if($i=="handle") print $(i+1)}' || true)"
+            for h in $handles; do
+              [[ "$h" =~ ^[0-9]+$ ]] || continue
+              nft delete rule "$fam" "$tbl" "$chn" handle "$h" 2>/dev/null && { closed=1; chain_closed=1; }
+            done
+          fi
+        fi
+      done < <(_sb_nft_drop_input_chains)
+      [[ "$closed" -eq 1 ]] && return 0
+      [[ "$has_untagged_persist" -eq 1 ]] && return 2
+      return 2
+      ;;
+    *) return 1 ;;
   esac
 }
 
@@ -443,7 +634,7 @@ sb_firewall_hint() {
   [[ -t 0 ]] || return 0
   printf '  %s说明：以下仅为本套件运行必须的节点与订阅端口（不动 SSH 及现有规则）；如不放行，客户端可能连不上节点或无法拉取订阅。%s\n' "$DIM" "$R"
   local yn=""
-  read -r -p "是否一键放行以上未放行的必须端口 (${#blocked[@]} 个)? [y/N]: " yn || true
+  read -r -p "是否一键放行以上未放行的必须端口 (${#blocked[@]} 个)? [y/N，回车跳过]: " yn || true
   if [[ ! "$(_sb_trim "$yn")" =~ ^[Yy]$ ]]; then
     sb_warn "未自动放行以上端口（已按选择跳过）；请确认已手动放行，否则节点与订阅可能无法连接！"
     return 0
@@ -452,26 +643,39 @@ sb_firewall_hint() {
   local r rp rproto
   case "$fw" in
     ufw)
-      for r in "${fw_rules[@]}"; do ufw allow "$r" >/dev/null 2>&1 || true; done
-      sb_ok "已通过 UFW 永久放行: ${fw_rules[*]}"
-      ;;
-    firewalld)
-      for r in "${fw_rules[@]}"; do firewall-cmd --permanent --add-port="$r" >/dev/null 2>&1 || true; done
-      firewall-cmd --reload >/dev/null 2>&1 || true
-      sb_ok "已通过 firewalld 永久放行: ${fw_rules[*]}"
-      ;;
-    iptables)
+      local added=()
       for r in "${fw_rules[@]}"; do
         rp="${r%/*}"; rproto="${r#*/}"
-        iptables -C INPUT -p "$rproto" --dport "$rp" -j ACCEPT 2>/dev/null \
-          || iptables -I INPUT -p "$rproto" --dport "$rp" -j ACCEPT 2>/dev/null || true
-        if command -v ip6tables >/dev/null 2>&1; then
-          ip6tables -C INPUT -p "$rproto" --dport "$rp" -j ACCEPT 2>/dev/null \
-            || ip6tables -I INPUT -p "$rproto" --dport "$rp" -j ACCEPT 2>/dev/null || true
+        if ! _sb_port_is_open "$fw" "$rproto" "$rp"; then
+          ufw allow "$r" >/dev/null 2>&1 && { added+=("$r"); _sb_fw_record_port "$rproto" "$rp"; }
         fi
       done
-      command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1 || true
-      sb_ok "已通过 iptables 放行: ${fw_rules[*]}"
+      [[ ${#added[@]} -gt 0 ]] && sb_ok "已通过 UFW 永久放行: ${added[*]}"
+      ;;
+    firewalld)
+      local added=()
+      for r in "${fw_rules[@]}"; do
+        rp="${r%/*}"; rproto="${r#*/}"
+        if ! _sb_port_is_open "$fw" "$rproto" "$rp"; then
+          firewall-cmd --permanent --add-port="$r" >/dev/null 2>&1 && { added+=("$r"); _sb_fw_record_port "$rproto" "$rp"; }
+        fi
+      done
+      [[ ${#added[@]} -gt 0 ]] && { firewall-cmd --reload >/dev/null 2>&1 || true; sb_ok "已通过 firewalld 永久放行: ${added[*]}"; }
+      ;;
+    iptables)
+      local added=() ok_add
+      for r in "${fw_rules[@]}"; do
+        rp="${r%/*}"; rproto="${r#*/}"
+        ok_add=0
+        if ! iptables -C INPUT -p "$rproto" --dport "$rp" -j ACCEPT 2>/dev/null; then
+          iptables -I INPUT -p "$rproto" --dport "$rp" -j ACCEPT 2>/dev/null && ok_add=1
+        fi
+        if command -v ip6tables >/dev/null 2>&1 && ! ip6tables -C INPUT -p "$rproto" --dport "$rp" -j ACCEPT 2>/dev/null; then
+          ip6tables -I INPUT -p "$rproto" --dport "$rp" -j ACCEPT 2>/dev/null && ok_add=1
+        fi
+        [[ "$ok_add" -eq 1 ]] && { added+=("$r"); _sb_fw_record_port "$rproto" "$rp"; }
+      done
+      [[ ${#added[@]} -gt 0 ]] && { command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1 || true; sb_ok "已通过 iptables 放行: ${added[*]}"; }
       ;;
     nftables)
       local added=() fam tbl chn
@@ -481,13 +685,17 @@ sb_firewall_hint() {
         for r in "${fw_rules[@]}"; do
           rp="${r%/*}"; rproto="${r#*/}"
           if ! _sb_nft_port_allowed "$fam" "$tbl" "$chn" "$rproto" "$rp"; then
-            nft add rule "$fam" "$tbl" "$chn" "$rproto" dport "$rp" accept 2>/dev/null && added+=("$r")
+            if nft add rule "$fam" "$tbl" "$chn" "$rproto" dport "$rp" accept comment '"sbox-kit"' 2>/dev/null \
+               || nft add rule "$fam" "$tbl" "$chn" "$rproto" dport "$rp" accept 2>/dev/null; then
+              added+=("$r")
+              _sb_fw_record_port "$rproto" "$rp"
+            fi
           fi
         done
       done < <(_sb_nft_drop_input_chains)
       if [[ ${#added[@]} -gt 0 ]]; then
-        sb_ok "已在当前运行态 nftables 放行（立即生效，未改写 /etc/nftables.conf）: ${added[*]}"
-        sb_info "提示：重启服务器后如需永久生效，请顺手将上述端口写入 /etc/nftables.conf。"
+        _sb_nft_sync_persist_service || true
+        sb_ok "已在 nftables 放行并开启重启自动恢复（未改动 /etc/nftables.conf，卸载自动清除）: ${added[*]}"
       else
         sb_warn "未检测到可写入的 nftables drop 链，请手动检查规则。"
       fi
@@ -497,12 +705,12 @@ sb_firewall_hint() {
 
 # 安全回收已关闭/更换的旧端口（严禁触碰 22/80/443 或其他程序占用端口）
 sb_firewall_close_port() {
-  local proto="$1" port="$2" fw
+  local proto="$1" port="$2" fw rc=0
   sb_valid_port "$port" || return 0
   case "$port" in 22|80|443) return 0 ;; esac
   fw="$(sb_firewall_type)"
   [[ "$fw" != "none" ]] || return 0
-  if ss -tuln 2>/dev/null | grep -E "[:.]${port}[[:space:]]" >/dev/null; then
+  if _sb_port_is_listening "$proto" "$port"; then
     sb_info "旧端口 ${port}/${proto} 当前仍有其他程序监听，已保留防火墙规则。"
     return 0
   fi
@@ -516,37 +724,69 @@ sb_firewall_close_port() {
     sb_info "已保留旧端口 ${port}/${proto} 的防火墙规则。"
     return 0
   fi
-  case "$fw" in
-    ufw) ufw delete allow "${port}/${proto}" >/dev/null 2>&1 && sb_ok "已从 UFW 关闭 ${port}/${proto}" || true ;;
-    firewalld)
-      firewall-cmd --permanent --remove-port="${port}/${proto}" >/dev/null 2>&1 || true
-      firewall-cmd --reload >/dev/null 2>&1 || true
-      sb_ok "已从 firewalld 关闭 ${port}/${proto}"
-      ;;
-    iptables)
-      iptables -D INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null || true
-      command -v ip6tables >/dev/null 2>&1 && ip6tables -D INPUT -p "$proto" --dport "$port" -j ACCEPT 2>/dev/null || true
-      command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1 || true
-      sb_ok "已从 iptables 关闭 ${port}/${proto}"
-      ;;
-    nftables)
-      local line fam tbl chn handle closed=0
-      while IFS= read -r line; do
-        [[ -n "$line" ]] || continue
-        read -r fam tbl chn <<< "$line"
-        handle="$(nft -a list chain "$fam" "$tbl" "$chn" 2>/dev/null \
-          | awk -v pr="$proto" -v pt="$port" '$1==pr && $2=="dport" && $3==pt && $4=="accept" {for(i=1;i<=NF;i++) if($i=="handle"){print $(i+1); exit}}' || true)"
-        if [[ -n "$handle" ]]; then
-          nft delete rule "$fam" "$tbl" "$chn" handle "$handle" 2>/dev/null && closed=1
-        fi
-      done < <(_sb_nft_drop_input_chains)
-      if [[ "$closed" -eq 1 ]]; then
-        sb_ok "已从运行态 nftables 关闭 ${port}/${proto}"
-      else
-        sb_info "旧端口 ${port}/${proto} 位于手写集合或 /etc/nftables.conf 中，为保安全未自动删改，请按需手动清理。"
-      fi
-      ;;
-  esac
+  _sb_fw_delete_port "$fw" "$proto" "$port" 0 || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    _sb_fw_unrecord_port "$proto" "$port"
+    [[ "$fw" == "nftables" ]] && (_sb_nft_sync_persist_service || true)
+    sb_ok "已从 ${fw} 关闭 ${port}/${proto}"
+  elif [[ "$rc" -eq 2 ]]; then
+    sb_info "旧端口 ${port}/${proto} 位于手写集合或 /etc/nftables.conf 中，为保安全未自动删改，请按需手动清理。"
+  fi
+}
+
+# 彻底卸载时批量安全清理本套件放行的端口（死守 22/80/443 与其他程序占用端口）
+sb_firewall_close_ports_batch() {
+  local fw item p proto candidates=() kept_busy=() disp_list=()
+  fw="$(sb_firewall_type)"
+  [[ "$fw" != "none" && $# -gt 0 ]] || return 0
+  for item in "$@"; do
+    IFS='|' read -r p proto <<< "$item"
+    sb_valid_port "$p" || continue
+    case "$p" in 22|80|443) continue ;; esac
+    if _sb_port_is_listening "$proto" "$p"; then
+      kept_busy+=("${p}/${proto}")
+      continue
+    fi
+    if _sb_port_is_open "$fw" "$proto" "$p"; then
+      candidates+=("${p}|${proto}")
+      disp_list+=("${p}/${proto}")
+    fi
+  done
+  if [[ ${#kept_busy[@]} -gt 0 ]]; then
+    sb_info "以下端口仍有其他程序监听，已安全保留防火墙规则: ${kept_busy[*]}"
+  fi
+  [[ ${#candidates[@]} -gt 0 ]] || return 0
+  echo ""
+  local note=""
+  [[ "$fw" == "nftables" ]] && note="，仅清理运行态规则，绝不改写 /etc/nftables.conf"
+  sb_info "检测到以下本套件端口仍在 ${fw} 中放行（已排除 22/80/443 及其他程序占用端口${note}）："
+  printf '    %s\n' "${disp_list[*]}"
+  [[ -t 0 ]] || { sb_info "非交互模式未自动清理防火墙，请按需回收: ${disp_list[*]}"; return 0; }
+  local yn=""
+  read -r -p "是否同步清理以上 ${#candidates[@]} 个端口的防火墙放行规则? [y/N]: " yn || return 0
+  if [[ ! "$(_sb_trim "$yn")" =~ ^[Yy]$ ]]; then
+    sb_info "已按选择保留以上端口规则；如需清理请手动回收: ${disp_list[*]}"
+    return 0
+  fi
+  local closed=() manual=() rc
+  for item in "${candidates[@]}"; do
+    IFS='|' read -r p proto <<< "$item"
+    rc=0
+    _sb_fw_delete_port "$fw" "$proto" "$p" 1 || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      closed+=("${p}/${proto}")
+    else
+      manual+=("${p}/${proto}")
+    fi
+  done
+  if [[ ${#closed[@]} -gt 0 ]]; then
+    [[ "$fw" == "firewalld" ]] && { firewall-cmd --reload >/dev/null 2>&1 || true; }
+    [[ "$fw" == "iptables" ]] && { command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1 || true; }
+    sb_ok "已从 ${fw} 清理端口: ${closed[*]}"
+  fi
+  if [[ ${#manual[@]} -gt 0 ]]; then
+    sb_info "以下端口位于手写集合或 /etc/nftables.conf 中，为保安全未自动删改，请按需手动清理: ${manual[*]}"
+  fi
 }
 
 # 轻量本机 IP 综合体检（公网 IP + 国家 + Google 送中 + ChatGPT/AI 可达性）

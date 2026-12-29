@@ -3,7 +3,7 @@
 PLUGIN_API="1"
 PLUGIN_ID="route-preset"
 PLUGIN_NAME="快捷分流"
-PLUGIN_DESC="一键开关 AI、流媒体、Google 防送中、屏蔽 BT 或自定义域名导流至本地代理（如赛风 :40000）或 IPv4。"
+PLUGIN_DESC="一键开关 AI、流媒体、谷歌分流（强走 IPv4）、屏蔽 BT 或自定义域名导流至本地代理（如赛风 :40000）。"
 PLUGIN_KEY="r"
 
 RP_META="${SBOX_DATA_DIR}/route-preset.json"
@@ -46,7 +46,7 @@ plugin_status() {
   cnt="$("$JQ_BIN" '(.custom_socks_domains // []) | length' "$RP_META" 2>/dev/null || echo 0)"
   [[ "$ai" != "off" ]] && parts+=("AI:$([[ "$ai" == "socks" ]] && echo 代理 || echo V4)")
   [[ "$st" != "off" ]] && parts+=("流媒体:$([[ "$st" == "socks" ]] && echo 代理 || echo V4)")
-  [[ "$gv" == "true" ]] && parts+=("防送中")
+  [[ "$gv" == "true" ]] && parts+=("谷歌V4")
   [[ "$bt" == "true" ]] && parts+=("禁BT")
   [[ "$cnt" -gt 0 ]] && parts+=("自定${cnt}域")
   if [[ ${#parts[@]} -eq 0 ]]; then
@@ -111,7 +111,10 @@ plugin_patch_config() {
 
 _rp_pick_tri_mode() {
   local title="$1" key="$2" m="" val=""
-  printf '  %s 分流方式：[1] 走本地代理  [2] 强制 IPv4  [3] 关闭\n' "$title"
+  printf '  %s 分流方式：\n' "$title"
+  printf '    %s[1]%s 走本地代理  %s（需先在 [4] 插件管理 启用「赛风/WARP」）%s\n' "$CYAN" "$R" "$DIM" "$R"
+  printf '    %s[2]%s 强制 IPv4   %s（本机直出 IPv4，适合 IPv6 被限/送中时用）%s\n' "$CYAN" "$R" "$DIM" "$R"
+  printf '    %s[3]%s 关闭\n' "$CYAN" "$R"
   read -r -p "  请选择 [1-3，回车取消]: " m || return 0
   case "$(_sb_trim "$m")" in
     1) val="socks" ;; 2) val="ipv4_only" ;; 3) val="off" ;; *) return 0 ;;
@@ -133,7 +136,7 @@ plugin_menu() {
     sb_plugin_header "本地出口 : ${shost}:${sport}  |  已启规则: $(plugin_status)"
     sb_menu_row "1" "$CYAN" "AI 分流"    "$(_rp_mode_badge "$ai") ${DIM}(OpenAI / Claude / Gemini / Grok)${R}" 12
     sb_menu_row "2" "$CYAN" "流媒体分流" "$(_rp_mode_badge "$st") ${DIM}(Netflix / Disney+ / TikTok / 巴哈)${R}" 12
-    sb_menu_row "3" "$CYAN" "防送中"     "$([[ "$gv" == "true" ]] && echo "${GREEN}已开启${R}" || echo "${DIM}关闭${R}") ${DIM}(Google / YouTube 强走 IPv4)${R}" 12
+    sb_menu_row "3" "$CYAN" "谷歌分流"   "$([[ "$gv" == "true" ]] && echo "${GREEN}已开启${R}" || echo "${DIM}关闭${R}") ${DIM}(Google / YouTube 强走 IPv4)${R}" 12
     sb_menu_row "4" "$CYAN" "屏蔽 BT"    "$([[ "$bt" == "true" ]] && echo "${GREEN}已开启${R}" || echo "${DIM}关闭${R}") ${DIM}(阻断 BT 防商家 DMCA 封机)${R}" 12
     sb_menu_row "5" "$CYAN" "自定义域名" "已添 ${cnt} 个域名走本地代理（增删 / 改出口端口）" 12
     sb_plugin_footer_render

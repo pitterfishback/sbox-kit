@@ -154,8 +154,13 @@ menu_qr_share() {
       sb_print_share_summary
       _sb_pause
     elif [[ "$sel" =~ ^s([0-9]+)$ && "${BASH_REMATCH[1]}" -ge 1 && "${BASH_REMATCH[1]}" -le "${#sub_urls[@]}" ]]; then
-      local idx="${BASH_REMATCH[1]}"
-      _sb_show_qr "${sub_labels[$((idx - 1))]}" "${sub_urls[$((idx - 1))]}"
+      local idx="${BASH_REMATCH[1]}" stitle="${sub_labels[$((idx - 1))]}" surl="${sub_urls[$((idx - 1))]}"
+      echo ""
+      printf '%s=== 二维码：%s ===%s\n' "$CYAN" "$stitle" "$R"
+      qrencode -t ANSIUTF8 -l L -m 1 "$surl"
+      printf '%s链接：%s%s\n' "$DIM" "$surl" "$R"
+      [[ "$stitle" == "sing-box 原生订阅" ]] && printf '%s提示：若官方 sing-box App 扫码无反应，请复制上方链接到「配置 → 新建 → 远程」导入。%s\n' "$DIM" "$R"
+      _sb_pause
     elif [[ "$sel" =~ ^[0-9]+$ && "$sel" -ge 1 && "$sel" -le "$max_n" ]]; then
       _sb_show_qr "${node_names[$((sel - 1))]}" "${node_links[$((sel - 1))]}"
     else
@@ -225,30 +230,11 @@ menu_nodes_and_sub() {
             ;;
           2)
             _sb_pick_formats_interactive || continue
-            # 若之前开着内置直链，先优雅停掉避免双开
-            if [[ -f "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh" ]] && sb_plugin_is_enabled sub-httpd official; then
-              sb_plugin_toggle "sub-httpd" official || true
+            if [[ ! -f "$SBOX_PLUGINS_OFFICIAL/caddy-sub.sh" ]]; then
+              sb_plugin_install_official "caddy-sub" || true
             fi
-            local u="" host_disp=""
-            read -r -p "请输入已解析到本机的 HTTPS 域名（如 https://sub.example.com）: " u || continue
-            u="$(_sb_trim "$u")"; u="${u%/}"
-            sb_set '.subscription.hosting = "static_dir"'
-            [[ -n "$u" ]] && sb_set --arg u "$u" '.subscription.public_url = $u' || u="$(sb_get '.subscription.public_url' 'https://sub.example.com')"
+            [[ -f "$SBOX_PLUGINS_OFFICIAL/caddy-sub.sh" ]] && sb_plugin_run_menu_by_file "$SBOX_PLUGINS_OFFICIAL/caddy-sub.sh"
             sb_render_subscriptions || true
-            host_disp="${u#https://}"; host_disp="${host_disp#http://}"; host_disp="${host_disp%%/*}"
-            sb_ok "已切换为域名静态托管，Caddy 参考配置（需本机自行安装 Caddy）："
-            cat <<EOF
-
-  ${host_disp:-sub.example.com} {
-      @subfile path_regexp ^/[0-9a-fA-F-]+/(clmi\.yaml|sub\.txt|links\.txt|sbox\.json)$
-      handle @subfile {
-          root * ${SBOX_SUB_PUBLIC_DIR}
-          file_server
-      }
-      handle { respond 404 }
-  }
-EOF
-            _sb_pause
             ;;
           3)
             if [[ -f "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh" ]] && sb_plugin_is_enabled sub-httpd official; then
@@ -288,8 +274,9 @@ _sb_proto_transport() {
 menu_protocols() {
   local plist=(vless hy2 tuic5 anytls vmess)
   while true; do
-    local is_nat
+    local is_nat argo_on=0
     is_nat="$(sb_get '.host.is_nat' 'false')"
+    [[ -f "$SBOX_PLUGINS_OFFICIAL/argo.sh" ]] && sb_plugin_is_enabled argo official && [[ -s "$SBOX_DATA_DIR/argo.json" ]] && argo_on=1
     echo ""
     printf '%s========================================================%s\n' "$CYAN" "$R"
     printf '                   🔧 协议参数\n'
@@ -301,7 +288,9 @@ menu_protocols() {
       ext="$(sb_get ".protocols.${p}.ext_port" "$port")"
       trp="$(_sb_proto_transport "$p" | tr '[:lower:]' '[:upper:]')"
       if [[ "$en" == "true" ]]; then
-        if [[ "$is_nat" == "true" && "$ext" != "$port" ]]; then
+        if [[ "$p" == "vmess" && "$argo_on" -eq 1 ]]; then
+          printf '  [%d] %-8s %s● 已启%s  仅本机 127.0.0.1:%s (供 Argo 使用，无需放行)\n' "$i" "$p" "$GREEN" "$R" "$port"
+        elif [[ "$is_nat" == "true" && "$ext" != "$port" ]]; then
           printf '  [%d] %-8s %s● 已启%s  内网:%s → 外网:%s (%s)\n' "$i" "$p" "$GREEN" "$R" "$port" "$ext" "$trp"
         else
           printf '  [%d] %-8s %s● 已启%s  端口:%s (%s)\n' "$i" "$p" "$GREEN" "$R" "$port" "$trp"
@@ -371,8 +360,12 @@ menu_protocols() {
         sb_set --arg t "$target" --argjson p "$new_p" --argjson ep "$new_ext" '.protocols[$t].port = $p | .protocols[$t].ext_port = $ep'
         if sb_sync_all; then
           sb_ok "${target} 端口已变更为 ${new_p}"
-          [[ "$old_p" != "$new_p" ]] && sb_firewall_close_port "$(_sb_proto_transport "$target")" "$old_p"
-          sb_firewall_hint 1 || true
+          if [[ "$target" == "vmess" && "$argo_on" -eq 1 ]]; then
+            sb_warn "当前已启用 Argo 隧道，请同步把 Cloudflare 后台转发地址改为 http://127.0.0.1:${new_p}（无需放行防火墙）。"
+          else
+            [[ "$old_p" != "$new_p" ]] && sb_firewall_close_port "$(_sb_proto_transport "$target")" "$old_p"
+            sb_firewall_hint 1 || true
+          fi
         else
           sb_set --arg t "$target" --argjson p "$old_p" --argjson ep "$old_ext" '.protocols[$t].port = $p | .protocols[$t].ext_port = $ep'
           sb_warn "新端口未能生效（可能被占用），已还原为原端口 ${old_p}。"
@@ -457,7 +450,7 @@ _sb_collect_advice() {
   local hosting pub_url
   hosting="$(sb_get '.subscription.hosting' 'none')"; pub_url="$(sb_get '.subscription.public_url' '')"
   if [[ "$hosting" != "none" && "$pub_url" == http://* ]]; then
-    printf 'HTTPS|当前订阅走 HTTP 明文：有域名建议改用 Caddy 域名托管升级 HTTPS；无域名建议在「订阅直链」切为 5 分钟临时模式\n'
+    printf 'HTTPS|当前订阅走 HTTP 明文：有域名建议在 [4] 插件管理 启用「域名托管」升级 HTTPS；无域名建议在「订阅直链」切为 5 分钟临时模式\n'
   fi
   # 5. 快捷分流指向未监听 SOCKS5
   if [[ -f "$SBOX_PLUGINS_OFFICIAL/route-preset.sh" ]] && sb_plugin_is_enabled route-preset official && [[ -s "$SBOX_DATA_DIR/route-preset.json" ]]; then
@@ -499,6 +492,14 @@ _sb_check_plugins_health() {
         code="$(curl -4s -o /dev/null -w '%{http_code}' --connect-timeout 2 "http://127.0.0.1:${sp}/" 2>/dev/null || echo 000)"
         printf '      └─ 本地回环拉取测试 (127.0.0.1:%s): HTTP %s\n' "$sp" "$code"
       fi
+    elif [[ "$PLUGIN_REG_ID" == "argo" && -s "$SBOX_DATA_DIR/argo.json" ]]; then
+      local ap
+      ap="$(sb_get '.protocols.vmess.port' '')"
+      if journalctl -u argo.service -n 20 --no-pager 2>/dev/null | grep -qi 'connection refused'; then
+        printf '      └─ 隧道回源检查: %s✗ 检测到 connection refused，请核对 Cloudflare 后台是否指向 http://127.0.0.1:%s%s\n' "$RED" "$ap" "$R"
+      elif systemctl is-active --quiet argo.service 2>/dev/null; then
+        printf '      └─ 隧道回源检查: %s● 服务运行中（本地目标 127.0.0.1:%s）%s\n' "$GREEN" "$ap" "$R"
+      fi
     elif [[ "$PLUGIN_REG_ID" == "vwarp" && -s "$SBOX_DATA_DIR/vwarp.json" ]]; then
       local vp tr ip loc
       vp="$(sb_json_get "$SBOX_DATA_DIR/vwarp.json" '.port' '40000')"
@@ -515,6 +516,7 @@ _sb_check_plugins_health() {
   done < <(sb_plugins_list_enabled)
   _sb_plugin_reset
   [[ "$found" -eq 1 ]] || sb_info "本机当前未启用任何插件。"
+  sb_info "提示：安装、启停或配置插件请返回主面板进入 [4] 插件管理。"
 }
 
 menu_diagnostics() {
@@ -535,14 +537,14 @@ menu_diagnostics() {
       local ai=1
       for line in "${adv_lines[@]}"; do
         tag="${line%%|*}"; msg="${line#*|}"
-        printf '  %s!%s %d. [%s] %s\n' "$YELLOW" "$R" "$ai" "$tag" "$msg"
+        printf '  %s%d.%s %s!%s [%s] %s\n' "$DIM" "$ai" "$R" "$YELLOW" "$R" "$tag" "$msg"
         ai=$((ai + 1))
       done
     fi
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
     sb_menu_row "1" "$CYAN" "本机体检" "检测 IPv4/IPv6 地区、送中、OpenAI 连通与防火墙状态" 12
     sb_menu_row "2" "$CYAN" "节点实测" "并发实测本机全部节点连通性、延迟与出口 IP" 12
-    sb_menu_row "3" "$CYAN" "插件体检" "实测已启插件服务与本地端口连通性" 12
+    sb_menu_row "3" "$CYAN" "插件体检" "实测已启插件连通性（装/管插件请进主面板 [4]）" 12
     sb_menu_row "4" "$CYAN" "出站策略" "设置服务器访问外网 IP 策略（5 档可选）" 12
     sb_menu_row "5" "$CYAN" "端口放行" "检查并在防火墙一键放行缺失的必须端口" 12
     sb_menu_row "0" "$CYAN" "返回"     "" 12
@@ -576,7 +578,13 @@ menu_diagnostics() {
         ;;
       3) _sb_check_plugins_health; _sb_pause ;;
       4)
-        printf '  [1] 仅 IPv4 (最防送中)  [2] 仅 IPv6  [3] IPv4 优先  [4] IPv6 优先  [5] 恢复默认\n'
+        echo ""
+        printf '  %s选择服务器访问外网 IP 策略：%s\n' "$BOLD" "$R"
+        sb_menu_row "1" "$CYAN" "仅 IPv4"   "全部外网出站强制走 IPv4" 12
+        sb_menu_row "2" "$CYAN" "仅 IPv6"   "全部外网出站强制走 IPv6" 12
+        sb_menu_row "3" "$CYAN" "IPv4 优先" "优先 IPv4，失败时回退 IPv6" 12
+        sb_menu_row "4" "$CYAN" "IPv6 优先" "优先 IPv6，失败时回退 IPv4" 12
+        sb_menu_row "5" "$CYAN" "恢复默认"  "跟随系统与分流插件规则" 12
         local om=""
         read -r -p "选择 [1-5，回车取消]: " om || continue
         case "$(_sb_trim "$om")" in
@@ -605,8 +613,12 @@ sb_uninstall_all() {
   read -r -p "确认彻底卸载？请输入 UNINSTALL 继续（回车取消）: " cf || return 0
   [[ "$(_sb_trim "$cf")" == "UNINSTALL" ]] || { sb_info "已取消卸载。"; return 0; }
 
-  local opened_ports=""
+  local opened_ports="" kit_fw_ports=() fw_line fw_type
   [[ -f "$SBOX_PROFILE" ]] && opened_ports="$("$JQ_BIN" -r '[.protocols | to_entries[] | select(.value.enabled==true) | "\(.key):\(.value.port)"] | join(", ")' "$SBOX_PROFILE" 2>/dev/null || true)"
+  while IFS= read -r fw_line; do
+    [[ -n "$fw_line" ]] && kit_fw_ports+=("$fw_line")
+  done < <(sb_collect_kit_firewall_ports)
+  fw_type="$(sb_firewall_type)"
 
   local keep_cfg=""
   read -r -p "卸载前是否备份 /etc/sbox-kit 到 /root? [y/N]: " keep_cfg || true
@@ -624,9 +636,12 @@ sb_uninstall_all() {
   done
   shopt -u nullglob
 
-  systemctl disable --now sing-box.service 2>/dev/null || true
-  rm -f "$SBOX_SYSTEMD_DIR/sing-box.service" "$SBOX_BIN_DIR/sb" "$SBOX_BIN_DIR/sb2" "$SBOX_BIN_DIR/sbox-kit" \
+  systemctl disable --now sing-box.service sbox-fw.service 2>/dev/null || true
+  rm -f "$SBOX_SYSTEMD_DIR/sing-box.service" "$SBOX_SYSTEMD_DIR/sbox-fw.service" "$SBOX_BIN_DIR/sb" "$SBOX_BIN_DIR/sb2" "$SBOX_BIN_DIR/sbox-kit" \
         "$SING_BOX_BIN" /run/sbox-kit-net.cache /run/sbox-sub-httpd-temp.pid
+  if [[ ${#kit_fw_ports[@]} -gt 0 ]]; then
+    sb_firewall_close_ports_batch "${kit_fw_ports[@]}" || true
+  fi
   rm -rf "${SBOX_SYSTEMD_DIR}/sing-box.service.d" "$SBOX_CORE_DIR" "$SBOX_ETC_DIR" "$SBOX_VAR_DIR" "$SBOX_BAK_DIR" /var/cache/sbox-kit
 
   if [[ -f "$SBOX_BIN_DIR/jq" ]]; then
@@ -638,7 +653,9 @@ sb_uninstall_all() {
   systemctl daemon-reload
   echo ""
   sb_ok "sbox-kit 核心、插件、服务与数据已全部清除干净！"
-  [[ -n "$opened_ports" ]] && sb_info "清理提醒：如曾在防火墙或安全组放行过端口，记得按需回收: ${opened_ports}"
+  if [[ "$fw_type" == "none" && -n "$opened_ports" ]]; then
+    sb_info "清理提醒：如曾在云商安全组放行过端口，记得按需回收: ${opened_ports}"
+  fi
   sb_info "清理提醒：如需回收不再使用的系统包，可按需运行 apt autoremove。"
   exit 0
 }

@@ -57,7 +57,7 @@ fetch_file() {
 }
 fetch_file "core/bin/sbox-kit" "${SBOX_CORE_DIR}/bin/sbox-kit" 755
 for mod in common.sh plugin.sh config.sh sub.sh upgrade.sh; do fetch_file "core/lib/${mod}" "${SBOX_CORE_DIR}/lib/${mod}" 644; done
-for pl in sub-httpd.sh argo.sh vwarp.sh route-preset.sh bbr-tune.sh; do
+for pl in sub-httpd.sh argo.sh vwarp.sh route-preset.sh bbr-tune.sh caddy-sub.sh; do
   fetch_file "official-plugins/${pl}" "${SBOX_CORE_DIR}/official-plugins-cache/${pl}" 644 || true
 done
 ln -sf "${SBOX_CORE_DIR}/bin/sbox-kit" "${SBOX_BIN_DIR}/sbox-kit"
@@ -256,6 +256,7 @@ sb_gen_self_signed_cert "www.bing.com"
 tmp_p="$(mktemp "$SBOX_ETC_DIR/.profile.XXXXXX")"
 "$JQ_BIN" -n \
   --arg hname "$(hostname)" --arg mode "$mode" --argjson low "$low_mem" --argjson nat "$is_nat" \
+  --argjson has_v4 "$([[ -n "$det_v4" ]] && echo true || echo false)" \
   --arg nstack "$node_stack" --argjson dstack "$dual_stack" \
   --argjson evl "$en_vl" --argjson ehy "$en_hy" --argjson etu "$en_tu" --argjson ean "$en_an" --argjson evm "$en_vm" \
   --argjson pvl "$p_vl" --argjson epvl "$ep_vl" --argjson phy "$p_hy" --argjson ephy "$ep_hy" \
@@ -268,7 +269,7 @@ tmp_p="$(mktemp "$SBOX_ETC_DIR/.profile.XXXXXX")"
     host: {
       name: $hname, mode: $mode, low_mem: $low, is_nat: $nat, domain: "", v6_addr: "", v4_addr: "",
       node_stack: $nstack, dual_stack: $dstack,
-      outbound_strategy: (if $nat then "ipv4_only" else "default" end), ipv4_only: $nat
+      outbound_strategy: (if ($nat or $has_v4) then "ipv4_only" else "default" end), ipv4_only: ($nat or $has_v4)
     },
     protocols: {
       vless:  { enabled: $evl, port: $pvl, ext_port: $epvl, sni: "www.apple.com" },

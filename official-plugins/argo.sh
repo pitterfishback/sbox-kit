@@ -80,15 +80,73 @@ plugin_status() {
   [[ -n "$d" ]] && printf '%s → %s %s\n' "${p:-$d}" "$d" "$(sb_service_badge argo)" || printf '尚未配置隧道域名\n'
 }
 
+_argo_vmess_port() { sb_get '.protocols.vmess.port' ''; }
+
+_argo_extract_token() {
+  local raw="$1"
+  if [[ "$raw" == *" "* && "$raw" =~ (eyJ[A-Za-z0-9._-]+) ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    printf '%s' "$raw"
+  fi
+}
+
+_argo_print_setup_guide() {
+  local vp
+  vp="$(_argo_vmess_port)"
+  echo ""
+  printf '  %s【Cloudflare 固定隧道配置要点】%s\n' "$BOLD" "$R"
+  printf '  1. 登录 Cloudflare → Networking / Zero Trust → Tunnels → 创建隧道\n'
+  printf '  2. 复制安装命令里的 Token（直接粘整条命令也可，脚本会自动提取）\n'
+  printf '  3. 在 Published application routes（公共主机名）新增路由：\n'
+  printf '     • 子域名/域名：填你要用的域名（如 argo.example.com），Path 留空\n'
+  printf '     • Service 类型：%sHTTP（不要选 HTTPS）%s\n' "$YELLOW" "$R"
+  printf '     • Service 地址：%s127.0.0.1:%s%s  %s← 必须与本机 VMess 端口一致！%s\n' "$GREEN" "${vp:-<VMess端口>}" "$R" "$DIM" "$R"
+  echo ""
+}
+
+_argo_check_health() {
+  local vp logs bad_port
+  vp="$(_argo_vmess_port)"
+  sb_info "正在检查 Argo 隧道连接状态（等待 3 秒）..."
+  sleep 3
+  if ! systemctl is-active --quiet argo.service 2>/dev/null; then
+    sb_err "argo.service 未能正常运行，请核对 Tunnel Token 是否复制完整。"
+    return 1
+  fi
+  logs="$(journalctl -u argo.service -n 25 --no-pager 2>/dev/null || true)"
+  if echo "$logs" | grep -qiE 'unauthorized|invalid token|failed to parse'; then
+    sb_err "检测到 Token 校验失败，请重新在 [3] 配置隧道粘贴正确的 Token。"
+    return 1
+  fi
+  if echo "$logs" | grep -qi 'connection refused'; then
+    bad_port="$(echo "$logs" | sed -nE 's/.*dial tcp 127\.0\.0\.1:([0-9]+): connect: connection refused.*/\1/p' | tail -n 1 || true)"
+    sb_warn "隧道已连上 Cloudflare，但回源失败（connection refused）："
+    if [[ -n "$bad_port" && -n "$vp" && "$bad_port" != "$vp" ]]; then
+      sb_warn "Cloudflare 后台填成了端口 ${bad_port}，但本机 VMess 实际端口是 ${vp}！"
+    fi
+    sb_info "请在 Cloudflare 隧道 → 路由设置把 Service 改为 http://127.0.0.1:${vp}（不要选 HTTPS）。"
+    return 1
+  fi
+  if echo "$logs" | grep -qi 'Registered tunnel connection'; then
+    sb_ok "已成功连接 Cloudflare 边缘节点！请刷新客户端订阅或重新扫码使用。"
+  else
+    sb_info "argo.service 已启动，正在建立连接中（稍后可在 [5]->[2] 节点实测检查）。"
+  fi
+}
+
 plugin_install() {
   [[ -x "$ARGO_BIN" ]] || _argo_download_bin || return 1
   if [[ ! -f "$ARGO_META" && -t 0 ]]; then
-    local d="" tok="" pref=""
-    read -r -p "Cloudflare Argo 固定隧道域名（如 argo.example.com，留空稍后配）: " d || true
+    local d="" tok="" pref="" vp=""
+    vp="$(_argo_vmess_port)"
+    _argo_print_setup_guide
+    read -r -p "Cloudflare Argo 固定隧道域名（留空稍后在插件内配）: " d || true
     d="$(_sb_trim "$d")"
     if [[ -n "$d" ]] && sb_validate_host "$d"; then
-      read -r -p "Cloudflare Tunnel Token: " tok || true
-      tok="$(_sb_trim "$tok")"
+      read -r -p "Cloudflare Tunnel Token（可直接粘整条命令）: " tok || true
+      tok="$(_argo_extract_token "$(_sb_trim "$tok")")"
+      printf '  %s参考优选域名：www.visa.com / www.shopify.com / www.wto.org（留空直接用隧道域名）%s\n' "$DIM" "$R"
       read -r -p "优选 IP / 域名（回车默认用 ${d}）: " pref || true
       pref="$(_sb_trim "$pref")"; pref="${pref:-$d}"
       sb_validate_host "$pref" || pref="$d"
@@ -101,6 +159,8 @@ plugin_install() {
         _argo_write_service
         systemctl restart argo.service || true
         sb_set '.protocols.vmess.enabled = true'
+        sb_info "已启用 Argo：原明文 VMess 节点将被替换，端口 ${vp} 收口至 127.0.0.1（无需对外放行）。"
+        _argo_check_health || true
       fi
     fi
   fi
@@ -108,12 +168,13 @@ plugin_install() {
 
 plugin_enable() {
   [[ -f "${SBOX_SYSTEMD_DIR}/argo.service" ]] && systemctl enable --now argo.service 2>/dev/null || true
+  sb_info "已启用 Argo：原明文 VMess 节点将被替换收口，请刷新订阅或重新扫码后生效。"
 }
 
 plugin_disable() {
   systemctl disable --now argo.service 2>/dev/null || true
   if [[ "$(sb_get '.protocols.vmess.enabled' 'false')" == "true" ]]; then
-    sb_warn "Argo 已停用，但 VMess 仍开启（将退回基础监听）；如不需要可在 [2] 协议参数关闭 VMess。"
+    sb_warn "Argo 已停用，VMess 将退回基础监听（端口 $(_argo_vmess_port)）；如不需要请在 [2] 协议参数关闭 VMess。"
   fi
 }
 
@@ -193,13 +254,13 @@ plugin_menu() {
   fi
 
   while true; do
-    local d pref
-    d="$(_argo_get '.domain')"; pref="$(_argo_get '.prefer_ip')"
-    sb_plugin_header "状态 : $(sb_service_badge argo) (cloudflared $(_argo_ver))  |  优选: ${pref:-未配} → ${d:-未配}"
+    local d pref vp
+    d="$(_argo_get '.domain')"; pref="$(_argo_get '.prefer_ip')"; vp="$(_argo_vmess_port)"
+    sb_plugin_header "运行 : $(sb_service_badge argo) (cloudflared $(_argo_ver))  |  回源: 127.0.0.1:${vp:-?}  |  优选: ${pref:-未配} → ${d:-未配}"
     sb_menu_row "1" "$CYAN" "更换优选" "修改本机 Argo 优选 IP / 域名并刷订阅" 12
     sb_menu_row "2" "$CYAN" "恢复默认" "还原为默认隧道域名 (${d:-未配})" 12
     sb_menu_row "3" "$CYAN" "配置隧道" "设置或更换固定隧道域名与 Token" 12
-    sb_menu_row "4" "$CYAN" "重启服务" "重启 argo.service 并检查运行状态" 12
+    sb_menu_row "4" "$CYAN" "重启服务" "重启 argo.service 并检查连接状态" 12
     sb_plugin_footer_render
 
     local sel="" rc=0
@@ -208,21 +269,28 @@ plugin_menu() {
     case "$sel" in
       1)
         [[ -n "$d" ]] || { sb_warn "请先选 [3] 配置隧道域名与 Token"; continue; }
+        printf '  %s参考优选域名：www.visa.com / www.shopify.com / www.wto.org%s\n' "$DIM" "$R"
         local nv=""
         read -r -p "新的优选 IP 或域名（留空取消）: " nv || continue
         nv="$(_sb_trim "$nv")"
         if [[ -n "$nv" ]]; then
-          sb_validate_host "$nv" && { _argo_set_meta "$d" "$nv"; sb_render_subscriptions || true; sb_ok "已更新优选为 ${nv}"; } || sb_err "格式无效"
+          if sb_validate_host "$nv"; then
+            _argo_set_meta "$d" "$nv"; sb_render_subscriptions || true
+            sb_ok "已更新优选为 ${nv}，请刷新客户端订阅或重新扫码后生效！"
+          else
+            sb_err "格式无效"
+          fi
         fi
         ;;
-      2) [[ -n "$d" ]] && { _argo_set_meta "$d" "$d"; sb_render_subscriptions || true; sb_ok "已恢复默认域名 ${d}"; } ;;
+      2) [[ -n "$d" ]] && { _argo_set_meta "$d" "$d"; sb_render_subscriptions || true; sb_ok "已恢复默认域名 ${d}，请刷新订阅后生效！"; } ;;
       3)
+        _argo_print_setup_guide
         local nd="" ntok="" new_pref=""
         read -r -p "Argo 隧道域名: " nd || continue
         nd="$(_sb_trim "$nd")"
         sb_validate_host "$nd" || { sb_err "域名无效"; continue; }
-        read -r -p "Cloudflare Tunnel Token（留空保持原 Token）: " ntok || continue
-        ntok="$(_sb_trim "$ntok")"
+        read -r -p "Cloudflare Tunnel Token（可直接粘整条命令，留空保持原 Token）: " ntok || continue
+        ntok="$(_argo_extract_token "$(_sb_trim "$ntok")")"
         if [[ -n "$ntok" ]]; then
           local tenv
           tenv="$(mktemp "$SBOX_DATA_DIR/.argo-env.XXXXXX")"
@@ -235,8 +303,11 @@ plugin_menu() {
         systemctl restart argo.service || true
         sb_set '.protocols.vmess.enabled = true'
         sb_sync_all || true
+        sb_info "已将 VMess 端口 ${vp} 收口至 127.0.0.1，原明文 VMess 节点已被 Argo 替换（公网无需再放行 ${vp}/tcp）。"
+        _argo_check_health || true
+        _sb_pause
         ;;
-      4) systemctl restart argo.service || true; sleep 1; sb_ok "状态: $(sb_service_badge argo)"; _sb_pause ;;
+      4) systemctl restart argo.service || true; _argo_check_health || true; _sb_pause ;;
       0|"") return 0 ;;
       *)
         sb_plugin_footer_handle "$sel" || rc=$?

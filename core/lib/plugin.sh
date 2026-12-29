@@ -5,8 +5,9 @@ _SBOX_OFFICIAL_CATALOG=(
   "sub-httpd:订阅直链:无域名时提供整份订阅链接与二维码（常驻或 5 分钟临时）"
   "argo:Argo 隧道:提供 443 加密节点与优选 IP，自动将 VMess 收口仅本机使用"
   "vwarp:赛风/WARP:启动多国免费赛风或 WARP 本地代理端口（127.0.0.1:40000）"
-  "route-preset:快捷分流:一键勾选 AI / 流媒体 / 防送中 / 禁 BT / 自定义域名分流"
+  "route-preset:快捷分流:一键勾选 AI / 流媒体 / 谷歌分流 / 禁 BT / 自定义域名分流"
   "bbr-tune:BBR 加速:独立 sysctl 文件开启 BBR + FQ / FQ_CODEL，卸载无痕还原"
+  "caddy-sub:域名托管:Caddy 自动 HTTPS 订阅托管，若 80/443 已占则仅给配置片段"
 )
 
 _SBOX_CUR_PL_KIND=""
@@ -62,70 +63,79 @@ sb_plugin_find_by_id() {
 }
 
 sb_plugins_patch_config() {
-  local cfg_file="$1" f
-  while IFS= read -r f; do
-    [[ -n "$f" ]] || continue
-    _sb_plugin_load "$f"
-    declare -F plugin_patch_config >/dev/null 2>&1 && plugin_patch_config "$cfg_file"
-  done < <(sb_plugins_list_enabled)
-  _sb_plugin_reset
+  local cfg_file="$1"
+  (
+    local f
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      _sb_plugin_load "$f"
+      if declare -F plugin_patch_config >/dev/null 2>&1; then plugin_patch_config "$cfg_file"; fi
+    done < <(sb_plugins_list_enabled)
+  )
 }
 
 sb_plugins_patch_sub() {
-  local work_dir="$1" f
-  while IFS= read -r f; do
-    [[ -n "$f" ]] || continue
-    _sb_plugin_load "$f"
-    declare -F plugin_patch_sub >/dev/null 2>&1 && plugin_patch_sub "$work_dir"
-  done < <(sb_plugins_list_enabled)
-  _sb_plugin_reset
+  local work_dir="$1"
+  (
+    local f
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      _sb_plugin_load "$f"
+      if declare -F plugin_patch_sub >/dev/null 2>&1; then plugin_patch_sub "$work_dir"; fi
+    done < <(sb_plugins_list_enabled)
+  )
 }
 
 sb_plugins_run_upgrades() {
-  local f found=0
-  while IFS= read -r f; do
-    [[ -n "$f" ]] || continue
-    _sb_plugin_load "$f"
-    if declare -F plugin_upgrade >/dev/null 2>&1; then
-      found=1
-      echo ""
-      sb_info "检查插件 [${PLUGIN_NAME}] 内核更新..."
-      plugin_upgrade || sb_warn "插件 [${PLUGIN_NAME}] 更新步骤未完成"
-    fi
-  done < <(sb_plugins_list_enabled)
-  _sb_plugin_reset
-  [[ "$found" -eq 1 ]] || sb_info "当前已启插件均无独立外部内核需要升级。"
+  (
+    local f found=0
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      _sb_plugin_load "$f"
+      if declare -F plugin_upgrade >/dev/null 2>&1; then
+        found=1
+        echo ""
+        sb_info "检查插件 [${PLUGIN_NAME}] 内核更新..."
+        plugin_upgrade || sb_warn "插件 [${PLUGIN_NAME}] 更新步骤未完成"
+      fi
+    done < <(sb_plugins_list_enabled)
+    [[ "$found" -eq 1 ]] || sb_info "当前已启插件均无独立外部内核需要升级。"
+  )
 }
 
 # 收集主面板隐式盲敲快捷键：输出 "KEY|ID|NAME|FILE"
 sb_plugins_menu_entries() {
-  local f used_keys=" " key
-  while IFS= read -r f; do
-    [[ -n "$f" ]] || continue
-    _sb_plugin_load "$f"
-    if declare -F plugin_menu >/dev/null 2>&1; then
-      key="$(printf '%s' "$PLUGIN_KEY" | tr '[:upper:]' '[:lower:]')"
-      if [[ "$key" =~ ^[a-z]{1,2}$ && "$used_keys" != *" $key "* ]]; then
-        used_keys="${used_keys}${key} "
-        printf '%s|%s|%s|%s\n' "$key" "$PLUGIN_REG_ID" "$PLUGIN_NAME" "$f"
+  (
+    local f used_keys=" " key
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      _sb_plugin_load "$f"
+      if declare -F plugin_menu >/dev/null 2>&1; then
+        key="$(printf '%s' "$PLUGIN_KEY" | tr '[:upper:]' '[:lower:]')"
+        if [[ "$key" =~ ^[a-z]{1,2}$ && "$used_keys" != *" $key "* ]]; then
+          used_keys="${used_keys}${key} "
+          printf '%s|%s|%s|%s\n' "$key" "$PLUGIN_REG_ID" "$PLUGIN_NAME" "$f"
+        fi
       fi
-    fi
-  done < <(sb_plugins_list_enabled)
-  _sb_plugin_reset
+    done < <(sb_plugins_list_enabled)
+  )
 }
 
 # ==================== 单层直达插件公共头尾（所有插件共用） ====================
 sb_plugin_header() {
-  local extra_line="${1:-}" st_badge kind_lbl key_tip
+  local extra_line="${1:-}" st_badge kind_lbl key_tip title_w pad
   [[ "$_SBOX_CUR_PL_KIND" == "official" ]] && kind_lbl="推荐插件" || kind_lbl="自定义插件"
   sb_plugin_is_enabled "$_SBOX_CUR_PL_ID" "$_SBOX_CUR_PL_KIND" \
     && st_badge="${GREEN}已启用${R}" || st_badge="${YELLOW}已停用${R}"
   [[ -n "${PLUGIN_KEY:-}" ]] && key_tip="主面板盲敲 [${PLUGIN_KEY}]  |  " || key_tip=""
+  title_w="$(_sb_display_width "$PLUGIN_NAME")"
+  pad=$(( (56 - title_w) / 2 )); [[ "$pad" -lt 2 ]] && pad=2
 
   echo ""
   printf '%s========================================================%s\n' "$CYAN" "$R"
-  printf '  %s%s%s  (%s · %s)\n' "$BOLD" "$PLUGIN_NAME" "$R" "$kind_lbl" "$st_badge"
+  printf '%*s%s%s%s\n' "$pad" "" "$BOLD" "$PLUGIN_NAME" "$R"
   printf '%s========================================================%s\n' "$CYAN" "$R"
+  printf '  %s类型 : %s · %s%s\n' "$DIM" "$kind_lbl" "$R$st_badge" "$R"
   printf '  %s说明 : %s%s\n' "$DIM" "${PLUGIN_DESC:-用户自定义插件}" "$R"
   printf '  %s位置 : %s%s%s\n' "$DIM" "$key_tip" "$_SBOX_CUR_PL_FILE" "$R"
   [[ -n "$extra_line" ]] && printf '  %s\n' "$extra_line"

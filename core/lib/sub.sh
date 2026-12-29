@@ -415,6 +415,9 @@ sb_print_share_summary() {
           echo ""
           printf '  %s📱 [%d/%d] %s二维码：%s\n' "$GREEN" "$((qi + 1))" "$total_q" "${qr_titles[$qi]}" "$R"
           qrencode -t ANSIUTF8 -l L -m 1 "${qr_urls[$qi]}"
+          if [[ "${qr_titles[$qi]}" == "sing-box 原生订阅" ]]; then
+            printf '  %s提示：若官方 sing-box App 扫码无反应，请复制下方链接到「配置 → 新建 → 远程」导入。%s\n' "$DIM" "$R"
+          fi
         done
       fi
       echo ""
@@ -480,8 +483,9 @@ sb_probe_nodes_json() {
 
   local i curl_pids=()
   for ((i = 0; i < count; i++)); do
-    local p=$((base_port + i)) nname
+    local p=$((base_port + i)) nname nport
     nname="$("$JQ_BIN" -r ".[$i].name" "$tmpdir/valid.json")"
+    nport="$("$JQ_BIN" -r ".[$i].port" "$tmpdir/valid.json")"
     (
       local t0 t1 ms code out_ip=""
       t0="$(date +%s%3N)"
@@ -493,27 +497,27 @@ sb_probe_nodes_json() {
         out_ip="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
           curl -s --socks5-hostname "127.0.0.1:${p}" --connect-timeout 5 --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | awk -F= '$1=="ip"{print $2}' || true)"
       fi
-      printf '%s|%s|%s|%s\n' "$nname" "$code" "$ms" "${out_ip:-?}" > "$tmpdir/res_${i}.txt"
+      printf '%s|%s|%s|%s|%s\n' "$nname" "$nport" "$code" "$ms" "${out_ip:-?}" > "$tmpdir/res_${i}.txt"
     ) &
     curl_pids+=($!)
   done
   wait "${curl_pids[@]}" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; pid=""
 
-  local ok_cnt=0 dw sp line nname code ms out_ip
+  local ok_cnt=0 dw sp line nname nport code ms out_ip
   for ((i = 0; i < count; i++)); do
-    line="$(cat "$tmpdir/res_${i}.txt" 2>/dev/null || echo "?|000|0|?")"
-    IFS='|' read -r nname code ms out_ip <<< "$line"
-    dw="$(_sb_display_width "$nname")"; sp=$((20 - dw)); [[ "$sp" -lt 2 ]] && sp=2
+    line="$(cat "$tmpdir/res_${i}.txt" 2>/dev/null || echo "?|?|000|0|?")"
+    IFS='|' read -r nname nport code ms out_ip <<< "$line"
+    dw="$(_sb_display_width "$nname")"; sp=$((18 - dw)); [[ "$sp" -lt 2 ]] && sp=2
     if [[ "$code" == "204" ]]; then
       ok_cnt=$((ok_cnt + 1))
-      printf '  %s✓%s %s%*sHTTP %s  %4dms  出口: %s\n' "$GREEN" "$R" "$nname" "$sp" "" "$code" "$ms" "$out_ip"
+      printf '  %s✓%s %s%*s%s:%-5s%s  HTTP %s  %4dms  出口: %s\n' "$GREEN" "$R" "$nname" "$sp" "" "$DIM" "$nport" "$R" "$code" "$ms" "$out_ip"
     else
-      printf '  %s✗%s %s%*sHTTP %s  %4dms  %s不通%s\n' "$RED" "$R" "$nname" "$sp" "" "$code" "$ms" "$RED" "$R"
+      printf '  %s✗%s %s%*s%s:%-5s%s  HTTP %s  %4dms  %s不通%s\n' "$RED" "$R" "$nname" "$sp" "" "$DIM" "$nport" "$R" "$code" "$ms" "$RED" "$R"
     fi
   done
   printf '\n  汇总：%d / %d 通过\n' "$ok_cnt" "$count"
   if [[ "$ok_cnt" -lt "$count" ]]; then
-    sb_info "提示：若有节点不通，请先确认对应 TCP/UDP 端口已在防火墙或云商安全组放行。"
+    sb_info "提示：若有直连节点不通，请确认对应端口已在防火墙放行；若 Argo 不通，请进 [4] 插件管理 → Argo 隧道 检查后台转发端口。"
   fi
 }
