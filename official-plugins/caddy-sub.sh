@@ -150,8 +150,12 @@ EOF
 }
 
 _cs_disable_sub_httpd_if_on() {
-  if [[ -f "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh" ]] && sb_plugin_is_enabled sub-httpd official; then
-    ( sb_plugin_toggle "sub-httpd" official || true )
+  local sh_pf sh_kind="custom"
+  sh_pf="$(sb_plugin_find_by_id sub-httpd 2>/dev/null || true)"
+  [[ -n "$sh_pf" ]] || return 0
+  [[ "$sh_pf" == "$SBOX_PLUGINS_OFFICIAL/"* ]] && sh_kind="official"
+  if sb_plugin_is_enabled sub-httpd "$sh_kind"; then
+    ( sb_plugin_toggle "sub-httpd" "$sh_kind" || true )
     sb_info "已自动停用明文「订阅直链」插件，避免多开明文端口。"
   fi
 }
@@ -205,6 +209,12 @@ plugin_status() {
   else
     printf 'https://%s (沿用本机现有服务)\n' "$dom"
   fi
+}
+
+plugin_ports() {
+  [[ -s "$CS_META" && "$(_cs_get '.mode' '')" == "managed" ]] || return 0
+  printf '80|tcp|Caddy-HTTP\n'
+  printf '443|tcp|Caddy-HTTPS\n'
 }
 
 plugin_install() {

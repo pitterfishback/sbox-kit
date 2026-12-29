@@ -80,6 +80,17 @@ plugin_status() {
   [[ -n "$d" ]] && printf '%s → %s %s\n' "${p:-$d}" "$d" "$(sb_service_badge argo)" || printf '尚未配置隧道域名\n'
 }
 
+plugin_health() {
+  [[ -s "$ARGO_META" ]] || return 0
+  local ap
+  ap="$(_argo_vmess_port)"
+  if journalctl -u argo.service -n 20 --no-pager 2>/dev/null | grep -qi 'connection refused'; then
+    printf '      └─ 隧道回源检查: %s✗ 检测到 connection refused，请核对 Cloudflare 后台是否指向 http://127.0.0.1:%s%s\n' "$RED" "$ap" "$R"
+  elif systemctl is-active --quiet argo.service 2>/dev/null; then
+    printf '      └─ 隧道回源检查: %s● 服务运行中（本地目标 127.0.0.1:%s）%s\n' "$GREEN" "$ap" "$R"
+  fi
+}
+
 _argo_vmess_port() { sb_get '.protocols.vmess.port' ''; }
 
 _argo_extract_token() {

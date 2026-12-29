@@ -101,6 +101,21 @@ plugin_status() {
   [[ "$mode" == "psiphon" ]] && printf '%s :%s %s\n' "$cc" "$port" "$(sb_service_badge vwarp)" || printf 'WARP :%s %s\n' "$port" "$(sb_service_badge vwarp)"
 }
 
+plugin_health() {
+  [[ -s "$VWARP_META" ]] || return 0
+  local vp tr ip loc
+  vp="$(_vwarp_get '.port' '40000')"
+  tr="$(env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+    curl -fsSL --socks5-hostname "127.0.0.1:${vp}" --connect-timeout 5 --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)"
+  if [[ -n "$tr" ]]; then
+    ip="$(printf '%s\n' "$tr" | awk -F= '$1=="ip"{print $2}')"
+    loc="$(printf '%s\n' "$tr" | awk -F= '$1=="loc"{print $2}')"
+    printf '      └─ 本地代理出口实测 (:%s): %s✓ 通畅 (IP=%s, 地区=%s)%s\n' "$vp" "$GREEN" "$ip" "$loc" "$R"
+  else
+    printf '      └─ 本地代理出口实测 (:%s): %s✗ 暂不可达%s\n' "$vp" "$RED" "$R"
+  fi
+}
+
 plugin_install() {
   _vwarp_ensure_meta
   [[ -x "$VWARP_BIN" ]] || _vwarp_download_bin || return 1

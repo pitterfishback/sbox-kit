@@ -51,7 +51,9 @@ plugin_patch_config() {
 | `plugin_patch_sub <work_dir>` | 核心生成 `$work_dir/nodes.json` 后、最终渲染订阅前 | 用 `jq` 改写/追加节点（`$work_dir/nodes.json`），或写出自定义 `$work_dir/clmi.yaml` 接管 Mihomo 完整输出 |
 | `plugin_menu [args...]` | 主菜单按 `PLUGIN_KEY`、`[4] 插件管理` 调用或 `sb --plugin <id>` 时 | 提供插件专属交互菜单或一行快捷命令 |
 | `plugin_upgrade` | 用户执行 `[3] 内核安全升级` 时 | 检查并带回滚升级该插件依赖的外部二进制（如 `cloudflared`、`vwarp`） |
-| `plugin_status` | 渲染主菜单顶部或快捷区摘要时 | 输出一行极简状态文本（如当前优选 IP 或出口国家），不要打印换行以外的杂项 |
+| `plugin_status` | 渲染主菜单顶部或体检列表摘要时 | 输出一行极简状态文本（如当前优选 IP 或出口国家），不要打印换行以外的杂项 |
+| `plugin_ports` | 防火墙检测、放行与卸载清理时 | 按需输出 `port\|proto\|label` 行，声明本插件当前需要对外放行的端口 |
+| `plugin_health` | 进入 `[5] 体检优化` → `[3] 插件体检` 时 | 执行本插件专属连通性/回源探测并打印缩进详情行 |
 
 > **提示**：插件加载前核心会自动清理上一个插件的 `PLUGIN_*` 变量与 `plugin_*` 函数，互不污染。
 

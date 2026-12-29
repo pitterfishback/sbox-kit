@@ -184,6 +184,27 @@ plugin_status() {
   fi
 }
 
+plugin_ports() {
+  [[ -s "$SH_META" ]] || return 0
+  local sh_mode sh_port
+  sh_mode="$(_sh_get '.mode' 'daemon')"
+  sh_port="$(_sh_get '.port' '')"
+  if [[ "$sh_mode" == "daemon" ]] || _sh_temp_running; then
+    sb_valid_port "$sh_port" && printf '%s|tcp|订阅直链\n' "$sh_port"
+  fi
+}
+
+plugin_health() {
+  [[ -s "$SH_META" ]] || return 0
+  local sp code
+  sp="$(_sh_get '.port' '')"
+  if sb_valid_port "$sp"; then
+    code="$(curl -4s -o /dev/null -w '%{http_code}' --connect-timeout 2 "http://127.0.0.1:${sp}/" 2>/dev/null || true)"
+    [[ -n "$code" ]] || code="000"
+    printf '      └─ 本地回环拉取测试 (127.0.0.1:%s): HTTP %s\n' "$sp" "$code"
+  fi
+}
+
 plugin_patch_sub() { _sh_ensure_index_guards; }
 
 plugin_install() {

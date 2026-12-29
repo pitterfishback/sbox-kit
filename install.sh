@@ -48,8 +48,8 @@ if ! command -v jq >/dev/null 2>&1; then
   chmod 755 "$jq_tmp"; mkdir -p "$SBOX_BIN_DIR"; mv -f "$jq_tmp" "${SBOX_BIN_DIR}/jq"
 fi
 
-# 2. 部署核心代码与推荐插件缓存
-mkdir -p "${SBOX_CORE_DIR}/bin" "${SBOX_CORE_DIR}/lib" "${SBOX_CORE_DIR}/official-plugins-cache" "$SBOX_BIN_DIR"
+# 2. 部署纯净核心代码（不含任何插件）
+mkdir -p "${SBOX_CORE_DIR}/bin" "${SBOX_CORE_DIR}/lib" "$SBOX_BIN_DIR"
 fetch_file() {
   local rel="$1" dst="$2" mode="${3:-644}"
   [[ -n "$OFFLINE_SRC" ]] && cp -f "${OFFLINE_SRC}/${rel}" "$dst" || curl -fsSL -o "$dst" "${REPO_RAW}/${rel}"
@@ -57,9 +57,6 @@ fetch_file() {
 }
 fetch_file "core/bin/sbox-kit" "${SBOX_CORE_DIR}/bin/sbox-kit" 755
 for mod in common.sh plugin.sh config.sh sub.sh upgrade.sh; do fetch_file "core/lib/${mod}" "${SBOX_CORE_DIR}/lib/${mod}" 644; done
-for pl in sub-httpd.sh argo.sh vwarp.sh route-preset.sh bbr-tune.sh caddy-sub.sh; do
-  fetch_file "official-plugins/${pl}" "${SBOX_CORE_DIR}/official-plugins-cache/${pl}" 644 || true
-done
 ln -sf "${SBOX_CORE_DIR}/bin/sbox-kit" "${SBOX_BIN_DIR}/sbox-kit"
 ln -sf "${SBOX_CORE_DIR}/bin/sbox-kit" "${SBOX_BIN_DIR}/sb"
 
@@ -82,19 +79,7 @@ fi
 # 4. 已有配置：无损更新核心程序
 if [[ -f "$SBOX_PROFILE" ]]; then
   echo ""
-  sb_info "检测到已有配置文件 (${SBOX_PROFILE})，已保留全部现役参数，仅更新核心程序。"
-  shopt -s nullglob; installed_official=("$SBOX_PLUGINS_OFFICIAL"/*.sh); shopt -u nullglob
-  if [[ ${#installed_official[@]} -gt 0 ]]; then
-    upd_pl="y"
-    [[ -t 0 ]] && read -r -p "是否刷新已安装的 ${#installed_official[@]} 个推荐插件脚本 (不动自定义插件与数据)? [Y/n]: " upd_pl || true
-    if [[ -z "$upd_pl" || "$(_sb_trim "$upd_pl")" =~ ^[Yy]$ ]]; then
-      for pf in "${installed_official[@]}"; do
-        bn="$(basename "$pf")"
-        [[ -f "${SBOX_OFFICIAL_SRC}/${bn}" ]] && { cp -f "${SBOX_OFFICIAL_SRC}/${bn}" "$pf"; chmod 700 "$pf"; }
-      done
-      sb_ok "已刷新推荐插件脚本。"
-    fi
-  fi
+  sb_info "检测到已有配置文件 (${SBOX_PROFILE})，已保留全部现役参数与插件，仅更新核心程序。"
   sb_write_singbox_service; sb_apply_config; sb_render_subscriptions
   echo ""; sb_ok "sbox-kit 核心更新完成！输入 sb 即可进入控制面板。"
   exit 0
@@ -218,14 +203,14 @@ esac
 
 # [4/4] 订阅输出方式
 echo ""
-printf '%s[4/4] 订阅输出方式%s（节点均会自动生成，按需选导入方式）\n' "$BOLD" "$R"
-sb_menu_row "1" "$CYAN" "内置直链"   "自动安装「订阅直链」插件，输出整份订阅链接与二维码（默认）" 12
-sb_menu_row "2" "$CYAN" "单节点链接" "不生成整份订阅，装完直接打印单节点与二维码（0 额外进程）" 12
+printf '%s[4/4] 订阅输出方式%s（核心保持纯净，节点均会自动生成）\n' "$BOLD" "$R"
+sb_menu_row "1" "$CYAN" "单节点链接" "不装插件，装完直接打印单节点与二维码（默认，0 额外进程）" 12
+sb_menu_row "2" "$CYAN" "整份订阅"   "按需从仓库拉取轻量 HTTP 订阅插件（生成 Clash / 通用 / sing-box）" 12
 read -r -p "请选择 [1-2，回车默认 1]: " sub_mode || sub_mode="1"
 sub_mode="$(_sb_trim "${sub_mode:-1}")"; [[ "$sub_mode" =~ ^[1-2]$ ]] || sub_mode="1"
 
 want_sub_httpd=0; sub_formats='[]'
-if [[ "$sub_mode" == "1" ]]; then
+if [[ "$sub_mode" == "2" ]]; then
   want_sub_httpd=1
   echo ""; printf '  %s选择订阅格式（多选用空格隔开，回车默认 1）%s\n' "$BOLD" "$R"
   sb_menu_row "1" "$CYAN" "Clash"    "clmi.yaml（FlClash / Clash Verge / Stash）" 12
@@ -291,14 +276,19 @@ sb_apply_config || sb_warn "sing-box 首次启动未成功，请排查服务状�
 sb_render_subscriptions || true
 
 if [[ "$want_sub_httpd" -eq 1 ]]; then
-  echo ""; sb_info "正在自动安装并配置「订阅直链」插件..."
-  sb_plugin_install_official "sub-httpd" || true
-  sb_render_subscriptions || true
+  echo ""; sb_info "正在按需拉取「订阅直链」插件..."
+  tmp_sh="$(mktemp /tmp/.sbox-subhttpd.XXXXXX)"
+  if fetch_file "official-plugins/sub-httpd.sh" "$tmp_sh" 700 && _sb_validate_plugin_file "$tmp_sh"; then
+    _sb_finish_install_plugin "$tmp_sh" "sub-httpd" || true
+  else
+    rm -f "$tmp_sh"
+    sb_warn "订阅直链插件拉取失败，已保留单节点链接；稍后可在 [4] 插件管理手动添加。"
+  fi
 fi
 
 if [[ "$(sb_get '.protocols.vmess.enabled' 'false')" == "true" ]]; then
   echo ""
-  sb_warn "提示：当前 VMess 为无 TLS 基础模式，建议稍后在 [4] 插件管理 开启「Argo 隧道」升级加密通道，或在 [2] 关闭 VMess。"
+  sb_warn "提示：当前 VMess 为无 TLS 基础模式，建议稍后在 [2] 关闭 VMess 或在 [4] 插件管理接入隧道插件。"
 fi
 
 echo ""
@@ -309,7 +299,7 @@ printf '  sing-box 状态 : %s (%s)\n' "$(sb_service_badge sing-box)" "$(sb_sing
 printf '  日常快捷命令  : sb (控制面板)  |  sb --sync (同步)  |  sb --uninstall (彻底卸载)\n'
 sb_firewall_hint 1 || true
 sb_print_share_summary || true
-printf '  %s提示：进阶插件（Argo / 赛风 / 快捷分流 / BBR 加速）请在控制面板 [4] 插件管理按需安装。%s\n' "$DIM" "$R"
+printf '  %s提示：如需扩展功能，请进控制面板 [4] 插件管理粘贴 GitHub 插件链接即可安装。%s\n' "$DIM" "$R"
 
 if [[ -t 0 ]]; then
   echo ""

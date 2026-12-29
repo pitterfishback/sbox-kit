@@ -8,8 +8,8 @@ SBOX_VAR_DIR="${SBOX_VAR_DIR:-/var/lib/sbox-kit}"
 SBOX_BIN_DIR="${SBOX_BIN_DIR:-/usr/local/bin}"
 SBOX_BAK_DIR="${SBOX_BAK_DIR:-/var/backups/sbox-kit}"
 SBOX_SYSTEMD_DIR="${SBOX_SYSTEMD_DIR:-/etc/systemd/system}"
-SBOX_OFFICIAL_SRC="${SBOX_OFFICIAL_SRC:-$SBOX_CORE_DIR/official-plugins-cache}"
 SBOX_REPO_RAW="${SBOX_REPO_RAW:-https://raw.githubusercontent.com/pitterfishback/sbox-kit/main}"
+SBOX_REPO_URL="${SBOX_REPO_URL:-https://github.com/pitterfishback/sbox-kit}"
 
 SBOX_PROFILE="$SBOX_ETC_DIR/profile.json"
 SBOX_CONFIG="$SBOX_ETC_DIR/config.json"
@@ -320,42 +320,26 @@ _sb_nft_port_allowed() {
     | grep -E "${proto}[[:space:]]+dport[[:space:]]+(\{[^}]*\b${port}\b|${port}\b).*accept" >/dev/null
 }
 
+# 检查当前 sing-box 配置中 VMess 是否已收口仅监听本机 127.0.0.1（零插件名耦合）
+_sb_vmess_is_local() {
+  [[ -f "$SBOX_CONFIG" ]] || return 1
+  "$JQ_BIN" -e '(.inbounds // [])[] | select(.tag=="vmess-sb" and (.listen=="127.0.0.1" or .listen=="::1"))' "$SBOX_CONFIG" >/dev/null 2>&1
+}
+
 # 收集当前必须对外放行的端口，每行输出 "port|proto|label"
 _sb_collect_required_ports() {
   [[ -f "$SBOX_PROFILE" ]] || return 0
-  local argo_on=0 p
-  if [[ -f "$SBOX_PLUGINS_OFFICIAL/argo.sh" ]] && sb_plugin_is_enabled argo official && [[ -s "$SBOX_DATA_DIR/argo.json" ]]; then
-    argo_on=1
-  fi
+  local vmess_local=0
+  _sb_vmess_is_local && vmess_local=1
   [[ "$(sb_get '.protocols.vless.enabled')" == "true" ]]  && printf '%s|tcp|VLESS\n'  "$(sb_get '.protocols.vless.port')"
   [[ "$(sb_get '.protocols.anytls.enabled')" == "true" ]] && printf '%s|tcp|AnyTLS\n' "$(sb_get '.protocols.anytls.port')"
-  if [[ "$(sb_get '.protocols.vmess.enabled')" == "true" && "$argo_on" -eq 0 ]]; then
+  if [[ "$(sb_get '.protocols.vmess.enabled')" == "true" && "$vmess_local" -eq 0 ]]; then
     printf '%s|tcp|VMess\n' "$(sb_get '.protocols.vmess.port')"
   fi
   [[ "$(sb_get '.protocols.hy2.enabled')" == "true" ]]    && printf '%s|udp|Hy2\n'    "$(sb_get '.protocols.hy2.port')"
   [[ "$(sb_get '.protocols.tuic5.enabled')" == "true" ]]  && printf '%s|udp|TUIC5\n'  "$(sb_get '.protocols.tuic5.port')"
-
-  if [[ -f "$SBOX_PLUGINS_OFFICIAL/sub-httpd.sh" ]] && sb_plugin_is_enabled sub-httpd official && [[ -s "$SBOX_DATA_DIR/sub-httpd.json" ]]; then
-    local sh_mode sh_port sh_tpid="" sh_active=0
-    sh_mode="$(sb_json_get "$SBOX_DATA_DIR/sub-httpd.json" '.mode' 'daemon')"
-    sh_port="$(sb_json_get "$SBOX_DATA_DIR/sub-httpd.json" '.port' '')"
-    if [[ "$sh_mode" == "daemon" ]]; then
-      sh_active=1
-    elif [[ -f /run/sbox-sub-httpd-temp.pid ]]; then
-      sh_tpid="$(cat /run/sbox-sub-httpd-temp.pid 2>/dev/null || true)"
-      [[ -n "$sh_tpid" ]] && kill -0 "$sh_tpid" 2>/dev/null && sh_active=1
-    fi
-    if [[ "$sh_active" -eq 1 ]] && sb_valid_port "$sh_port"; then
-      printf '%s|tcp|订阅直链\n' "$sh_port"
-    fi
-  fi
-
-  if [[ -f "$SBOX_PLUGINS_OFFICIAL/caddy-sub.sh" ]] && sb_plugin_is_enabled caddy-sub official && [[ -s "$SBOX_DATA_DIR/caddy-sub.json" ]]; then
-    if [[ "$(sb_json_get "$SBOX_DATA_DIR/caddy-sub.json" '.mode' '')" == "managed" ]]; then
-      printf '80|tcp|Caddy-HTTP\n'
-      printf '443|tcp|Caddy-HTTPS\n'
-    fi
-  fi
+  declare -F sb_plugins_collect_ports >/dev/null 2>&1 && sb_plugins_collect_ports
+  return 0
 }
 
 _sb_port_is_open() {
@@ -483,10 +467,6 @@ sb_collect_kit_firewall_ports() {
   while IFS='|' read -r p proto lbl; do
     [[ -n "$p" ]] && _add_kit_fp "$p" "$proto"
   done < <(_sb_collect_required_ports)
-  if [[ -s "$SBOX_DATA_DIR/sub-httpd.json" ]]; then
-    p="$(sb_json_get "$SBOX_DATA_DIR/sub-httpd.json" '.port' '')"
-    [[ -n "$p" ]] && _add_kit_fp "$p" "tcp"
-  fi
   if [[ -f "$SBOX_DATA_DIR/fw-opened.txt" ]]; then
     while IFS='|' read -r p proto; do
       [[ -n "$p" && -n "$proto" ]] && _add_kit_fp "$p" "$proto"
@@ -596,8 +576,7 @@ sb_firewall_hint() {
   done < <(_sb_collect_required_ports)
 
   local vmess_local=0 vmess_port=""
-  if [[ "$(sb_get '.protocols.vmess.enabled')" == "true" && -f "$SBOX_PLUGINS_OFFICIAL/argo.sh" ]] \
-     && sb_plugin_is_enabled argo official && [[ -s "$SBOX_DATA_DIR/argo.json" ]]; then
+  if [[ "$(sb_get '.protocols.vmess.enabled')" == "true" ]] && _sb_vmess_is_local; then
     vmess_local=1
     vmess_port="$(sb_get '.protocols.vmess.port')"
   fi
@@ -620,7 +599,7 @@ sb_firewall_hint() {
     for ((i = 1; i < ${#udp_list[@]}; i++)); do joined="${joined}, ${udp_list[$i]}"; done
     printf '    UDP 端口 : %s\n' "$joined"
   fi
-  [[ "$vmess_local" -eq 1 ]] && printf '    备注     : VMess (127.0.0.1:%s) 仅本机供 Argo 使用，无需对外开放。\n' "$vmess_port"
+  [[ "$vmess_local" -eq 1 ]] && printf '    备注     : VMess (127.0.0.1:%s) 仅本机监听，无需对外开放。\n' "$vmess_port"
 
   [[ "$allow_prompt" == "1" && ${#fw_rules[@]} -gt 0 && "$fw" != "none" ]] || return 0
 

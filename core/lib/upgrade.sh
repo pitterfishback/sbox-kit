@@ -57,23 +57,20 @@ sb_install_singbox_version() {
   fi
 }
 
-# 本脚本无损自更新（先下载校验全部脚本语法，绝不碰 profile.json、data 与自定义插件）
+# 本套件核心无损自更新（先下载校验全部脚本语法，绝不碰 profile.json、data 与任何已装插件）
 sb_self_upgrade() {
-  local tmpdir f rel
+  local tmpdir f
   tmpdir="$(mktemp -d /tmp/.sbox-selfup.XXXXXX)"
   trap "rm -rf '${tmpdir}'; trap - RETURN" RETURN
 
-  sb_info "正在从仓库拉取最新 sbox-kit 核心与推荐插件脚本..."
-  mkdir -p "$tmpdir/bin" "$tmpdir/lib" "$tmpdir/official-plugins-cache"
+  sb_info "正在从仓库拉取最新 sbox-kit 核心脚本..."
+  mkdir -p "$tmpdir/bin" "$tmpdir/lib"
   sb_download "${SBOX_REPO_RAW}/core/bin/sbox-kit" "$tmpdir/bin/sbox-kit" || return 1
   for f in common.sh plugin.sh config.sh sub.sh upgrade.sh; do
     sb_download "${SBOX_REPO_RAW}/core/lib/${f}" "$tmpdir/lib/${f}" || return 1
   done
-  for f in sub-httpd.sh argo.sh vwarp.sh route-preset.sh bbr-tune.sh caddy-sub.sh; do
-    sb_download "${SBOX_REPO_RAW}/official-plugins/${f}" "$tmpdir/official-plugins-cache/${f}" || true
-  done
 
-  for f in "$tmpdir/bin/sbox-kit" "$tmpdir/lib"/*.sh "$tmpdir/official-plugins-cache"/*.sh; do
+  for f in "$tmpdir/bin/sbox-kit" "$tmpdir/lib"/*.sh; do
     [[ -f "$f" ]] || continue
     if ! bash -n "$f" 2>/dev/null; then
       sb_err "下载脚本语法校验失败 ($(basename "$f"))，已中止更新！"
@@ -83,19 +80,7 @@ sb_self_upgrade() {
 
   cp -f "$tmpdir/bin/sbox-kit" "$SBOX_CORE_DIR/bin/sbox-kit" && chmod 755 "$SBOX_CORE_DIR/bin/sbox-kit"
   cp -f "$tmpdir/lib"/*.sh "$SBOX_CORE_DIR/lib/" && chmod 644 "$SBOX_CORE_DIR/lib"/*.sh
-  cp -f "$tmpdir/official-plugins-cache"/*.sh "$SBOX_CORE_DIR/official-plugins-cache/" 2>/dev/null || true
-
-  # 仅刷新已安装的推荐插件脚本，绝不触碰 plugins/custom 与数据文件
-  local pf bn
-  shopt -s nullglob
-  for pf in "$SBOX_PLUGINS_OFFICIAL"/*.sh; do
-    bn="$(basename "$pf")"
-    if [[ -f "$SBOX_CORE_DIR/official-plugins-cache/$bn" ]]; then
-      cp -f "$SBOX_CORE_DIR/official-plugins-cache/$bn" "$pf" && chmod 700 "$pf"
-    fi
-  done
-  shopt -u nullglob
-  sb_ok "sbox-kit 脚本已更新完成（配置与自定义插件均保留），请重新输入 sb 生效最新界面！"
+  sb_ok "sbox-kit 核心已更新完成（配置与已装插件均完整保留），请重新输入 sb 生效！"
 }
 
 _sb_singbox_upgrade_submenu() {
@@ -183,10 +168,10 @@ sb_upgrade_menu() {
     printf '      %s当前: %s  |  最新正式: %s%s%s  |  预览尝鲜: %s%s\n' \
       "$DIM" "$cur_sb" "${lat_sb:-查询失败}" "$R" "$sb_upd" "${pre_sb:-无}" "$R"
     echo ""
-    sb_menu_row "2" "$CYAN" "本套件升级"    "更新 sbox-kit 核心与推荐插件（不动配置与自定义插件）" 15
+    sb_menu_row "2" "$CYAN" "本套件升级"    "更新 sbox-kit 核心脚本（不动配置与任何已装插件）" 15
     printf '      %s%s%s\n' "$DIM" "$kit_line" "$R"
     echo ""
-    sb_menu_row "3" "$CYAN" "插件内核升级"  "检查并带回滚升级已装插件依赖（cloudflared / vwarp 等）" 15
+    sb_menu_row "3" "$CYAN" "插件内核升级"  "检查并带回滚升级已装插件的独立内核" 15
     sb_menu_row "4" "$CYAN" "全部一键升级"  "按低内存串行依次升级全部组件（每步清缓存防爆内存）" 15
     printf '%s--------------------------------------------------------%s\n' "$DIM" "$R"
     sb_menu_row "0" "$CYAN" "返回" "" 15
